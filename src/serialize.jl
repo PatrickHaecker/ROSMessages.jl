@@ -1,0 +1,119 @@
+# The C struct `rcutils_allocator_t`.
+struct Allocator
+    allocate::Ptr{Cvoid}
+    deallocate::Ptr{Cvoid}
+    reallocate::Ptr{Cvoid}
+    zero_allocate::Ptr{Cvoid}
+    state::Ptr{Cvoid}
+end
+Allocator() = Allocator(C_NULL, C_NULL, C_NULL, C_NULL, C_NULL)
+
+# The C struct `rcutils_uint8_array_t`, which `rmw_serialized_message_t` is, over bytes it does not own.
+struct ByteView
+    data::Ptr{UInt8}
+    size::Csize_t
+    capacity::Csize_t
+    allocator::Allocator
+end
+
+# The C struct `rcutils_error_string_t`.
+struct ErrorString
+    str::NTuple{1024, UInt8}
+end
+
+function rmw_error(f::String, T::Type, ret::Int32)
+    e = @ccall "librcutils".rcutils_get_error_string()::ErrorString
+    @ccall "librcutils".rcutils_reset_error()::Cvoid
+    message = String(collect(Iterators.takewhile(!iszero, e.str)))
+    return ErrorException("$f failed for $(rosname(T)) with return code $ret: $message")
+end
+
+"""
+    SerializedMessage()
+
+Create an empty buffer for a serialized message, laid out like `rmw_serialized_message_t`.
+
+[`serialize!`](@ref) fills the buffer and grows its memory, which C allocates and [`fini!`](@ref) frees. The bytes
+are valid until the next `serialize!` or `fini!`, so copy those that have to live longer.
+"""
+mutable struct SerializedMessage <: AbstractVector{UInt8}
+    data::Ptr{UInt8}
+    size::Csize_t
+    capacity::Csize_t
+    allocator::Allocator
+    SerializedMessage() = new(Ptr{UInt8}(), 0, 0, @ccall "librcutils".rcutils_get_default_allocator()::Allocator)
+end
+Base.size(s::SerializedMessage) = (Int(s.size),)
+Base.IndexStyle(::Type{SerializedMessage}) = IndexLinear()
+@inline Base.getindex(s::SerializedMessage, i::Int) = (@boundscheck checkbounds(s, i); unsafe_load(s.data, i))
+Base.pointer(s::SerializedMessage) = s.data
+
+"""
+    fini!(s::SerializedMessage)
+
+Free the memory of the buffer `s`, which leaves `s` empty.
+"""
+function fini!(s::SerializedMessage)
+    ret = @ccall "librcutils".rcutils_uint8_array_fini(s::Ref{SerializedMessage})::Cint
+    ret == 0 || error("rcutils_uint8_array_fini failed with return code $ret")
+    return nothing
+end
+
+"""
+    serialize!(s::SerializedMessage, x) -> s
+
+Replace the content of the buffer `s` with the message `x` in CDR, as the ROS middleware sends it and rosbag2 stores it.
+
+The bytes start with the 4-byte CDR encapsulation header. `x` is only read, so it may be immutable, and its strings
+and sequences may point to memory that Julia owns, as long as that memory is preserved.
+
+```jldoctest
+julia> @importrosmsg mutable std_msgs/String as Str
+
+julia> s = ROSMessages.SerializedMessage(); text = "hi";
+
+julia> GC.@preserve text ROSMessages.serialize!(s, Str(ROSString(text))); print(Int.(s))
+[0, 1, 0, 0, 3, 0, 0, 0, 104, 105, 0]
+
+julia> ROSMessages.fini!(s)
+```
+"""
+function serialize!(s::SerializedMessage, x::T) where T
+    ret = @ccall "librmw_implementation".rmw_serialize(x::Ref{T}, typesupport(T)::Ptr{Cvoid}, s::Ref{SerializedMessage})::Int32
+    ret == 0 || throw(rmw_error("rmw_serialize", T, ret))
+    return s
+end
+
+"""
+    deserialize!(x, data::Ptr{UInt8}, size::Integer) -> x
+    deserialize!(x, bytes::Union{DenseVector{UInt8}, SerializedMessage}) -> x
+
+Overwrite the mutable message `x` with the message serialized in the `size` bytes at `data`, or in `bytes`.
+
+`x` needs to be initialized with [`init!`](@ref). C allocates the memory of its strings and sequences, which
+[`fini!`](@ref) frees, and a later `deserialize!` into `x` reuses. The bytes are in CDR, starting with the 4-byte
+encapsulation header, as [`serialize!`](@ref) writes them. They are only read during the call, so they may live
+in memory that C owns, e.g. the current row of an SQLite query.
+
+Throw an `ErrorException` with the error of the ROS middleware if the bytes cannot be deserialized, e.g. because
+they end before the message does. Bytes of another message type may deserialize without an error.
+
+```jldoctest
+julia> @importrosmsg mutable std_msgs/String as Str
+
+julia> x = Str(); ROSMessages.init!(x);
+
+julia> unsafe_string(ROSMessages.deserialize!(x, UInt8[0, 1, 0, 0, 3, 0, 0, 0, 'h', 'i', 0]).data)
+"hi"
+
+julia> ROSMessages.fini!(x)
+```
+"""
+function deserialize!(x::T, data::Ptr{UInt8}, size::Integer) where T
+    ismutabletype(T) || throw(ArgumentError("A message is deserialized in place, so it needs to be mutable, but $T is not."))
+    bytes = ByteView(data, size, size, Allocator())
+    ret = @ccall "librmw_implementation".rmw_deserialize(bytes::Ref{ByteView}, typesupport(T)::Ptr{Cvoid}, x::Ref{T})::Int32
+    ret == 0 || throw(rmw_error("rmw_deserialize", T, ret))
+    return x
+end
+deserialize!(x, bytes::Union{DenseVector{UInt8}, SerializedMessage}) = GC.@preserve bytes deserialize!(x, pointer(bytes), length(bytes))

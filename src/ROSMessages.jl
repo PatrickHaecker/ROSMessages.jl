@@ -17,5 +17,6 @@ include("parse.jl")
 include("layout.jl")
 include("override.jl")
 include("generate.jl")
+include("serialize.jl")
 
 end

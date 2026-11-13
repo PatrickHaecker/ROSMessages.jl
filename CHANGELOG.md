@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ROSMessages.serialize!` and `ROSMessages.deserialize!` convert messages to and from the CDR bytes of the ROS middleware, e.g. the payloads of rosbag2 recordings.
+
 ## 0.2.0 (2026-12-21)
 
 This release breaks code that relies on the integer type of a field holding the values of a constant group, or on a constant group whose name, members or kind (enum or bit flags) changed, as described below.
