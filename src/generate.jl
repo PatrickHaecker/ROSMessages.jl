@@ -334,12 +334,12 @@ function type_binding(caller::Module, x)
     return nothing
 end
 
-const ENUMX_INTEGER_TYPES = (Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Int128, UInt128)
-is_enumx_integer_type(T) = T isa DataType && T in ENUMX_INTEGER_TYPES
+# Whether `T` can be the base type of an enum group. `Bool` is excluded, so ROS `bool` constants stay plain constants.
+isgroupbasetype(T) = T isa DataType && isprimitivetype(T) && T <: Integer && T !== Bool
 
 function groupbasetype(caller::Module, override_type, original_type::Type)
     T = isnothing(override_type) ? original_type : type_binding(caller, override_type)
-    return is_enumx_integer_type(T) ? T : nothing
+    return isgroupbasetype(T) ? T : nothing
 end
 
 # An enum group: the prefix, the indices of its constants, and their suffixes and values of the base type `T`.
@@ -366,7 +366,7 @@ function constantgroups(properties, types, values)
         members = filter(i -> i ∉ assigned, candidates[prefix])
         length(members) >= 2 || continue
         T = types[first(members)]
-        is_enumx_integer_type(T) || continue
+        isgroupbasetype(T) || continue
         all(i -> types[i] === T, members) || continue
 
         all(i -> values[i] isa Integer && typemin(T) <= values[i] <= typemax(T), members) || continue
@@ -392,7 +392,8 @@ function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where 
         EnumX.symbol_map(T) == group.variants
 end
 
-function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup{B}) where B
+# `basetype` is the expression of the base type of `group` as written in the import, resolved in the caller module.
+function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup, basetype::Union{Symbol, Expr, GlobalRef, QuoteNode})
     prefix = group.prefix
     prefix in s.bindings &&
         throw(ArgumentError("EnumX enum `$prefix` for $(def.name) collides with another binding in $(s.caller)."))
@@ -422,7 +423,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
     end
     definition = Expr(:macrocall, enumx_macro(), source,
         Expr(:(=), :T, type_name),
-        Expr(:(::), prefix, typeexpr(B)),
+        Expr(:(::), prefix, basetype),
         entries)
     group_type = Expr(:., prefix, QuoteNode(type_name))
     message_definition = Expr(:(=),
@@ -460,6 +461,7 @@ ERROR: ArgumentError: none:1: The qualifier of `Other.Alpha` needs to be the imp
 function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants)
     properties = Pair{Symbol, Any}[k.name => literal(k.value, k.type) for k in def.constants]
     property_types = Any[k.type for k in def.constants]
+    property_typeexprs = Any[typeexpr(k.type) for k in def.constants]
     property_values = Any[k.value for k in def.constants]
     code = Any[]
     for (k, o) in constants
@@ -473,6 +475,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
             i = findfirst(p -> first(p) === k.name, properties)
             properties[i] = o.juliafield => value
             property_types[i] = groupbasetype(s.caller, o.type, k.type)
+            isnothing(o.type) || (property_typeexprs[i] = o.type)
         end
     end
     names = first.(properties)
@@ -480,7 +483,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     groups = constantgroups(properties, property_types, property_values)
     grouped = Set{Int}()
     for group in groups
-        append!(code, groupcode(s, typename, def, group))
+        append!(code, groupcode(s, typename, def, group, property_typeexprs[first(group.members)]))
         union!(grouped, group.members)
     end
     properties = [property for (i, property) in enumerate(properties) if !(i in grouped)]

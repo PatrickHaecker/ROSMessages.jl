@@ -520,6 +520,20 @@ end
     @test !contains(sprint(ROSMessages.printcode, first(source_code)), "#=")
 end
 
+@testset "Constant group base types" begin
+    wide = newmodule()
+    Core.eval(wide, :(primitive type Wide <: Unsigned 256 end))
+    @latest
+    @test all(ROSMessages.isgroupbasetype, (UInt8, Int128, wide.Wide))
+    @test !any(ROSMessages.isgroupbasetype, (Bool, Float32, BigInt, Union{}, Integer))
+
+    # The base type is the override expression as written.
+    def = ROSMessages.parse_definition("uint16 FLAG_A = 1\nuint16 FLAG_B = 2\nuint16 FLAG_C = 4", ROSMessages.MsgName("p", "msg", "M"))
+    constants = [(k, ROSMessages.Override(:(@override $(k.name)::Base.UInt128))) for k in def.constants]
+    code = ROSMessages.constantcode(:M, def, constants)
+    @test ROSMessages.isgroupdefinition(first(code)) && first(code).args[4] == :(FLAG::Base.UInt128)
+end
+
 @testset "Enum groups in nested imports" begin
     share = joinpath(PREFIX, "share", "rosmessages_test")
     definefile(joinpath(share, "msg", "SharedEnum.msg"),

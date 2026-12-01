@@ -128,7 +128,7 @@ A constant override follows the field override syntax: without `as`, it only che
 end
 ```
 
-The value of a constant cannot be overridden. Enum groups are inferred after overrides, so a renamed or converted constant may no longer belong to its original group.
+The value of a constant cannot be overridden. Enum groups are inferred after overrides, so a renamed or converted constant may no longer belong to its original group. A group whose constants are all converted to the same primitive integer type gets it as its base type, e.g. `UInt128` for a field combining two `uint64` fields.
 
 #### Combined Overrides
 All the override functionalities can be combined, so the general syntax of `@importrosmsg` is the following:
