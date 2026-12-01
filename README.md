@@ -75,7 +75,7 @@ Instead of defining the whole type corresponding to a `.msg` file manually, `@im
 - Field overrides shall not change the fields' memory layout.
 - Field overrides shall be provided in the same order as the ROS msg file's fields.
 
-`@importrosmsg` throws an error if one of these constraints is violated. The memory layout is checked after defining the type: every field needs to be an isbits type, at the offset and with the size of the C struct, and the whole struct needs the size and alignment of the C struct. This also rejects inline fields containing Julia-managed references, which C cannot safely overwrite.
+`@importrosmsg` throws an error if one of these constraints is violated. The memory layout is checked after defining the type: every field needs to be an isbits type, at the offset and with the size of the C struct, and the whole struct needs the size and alignment of the C struct. This also rejects inline fields containing Julia-managed references, which C cannot safely overwrite. The elements of a sequence or string field, e.g. a `Sequence{Int32}` for `int32[]`, need the size and alignment of the C elements as well, and so do the elements of each sequence or string within a field, like the strings in nested messages, arrays or sequence elements.
 
 #### Override Field Names
 Field names of imported types can be renamed similar to renaming a type:

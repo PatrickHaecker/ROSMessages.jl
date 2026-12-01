@@ -53,6 +53,9 @@ definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Blank.msg"), "#
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Wide.msg"), "uint64 data\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Bytes.msg"), "uint8[8] data\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Tail.msg"), "uint32 x\nuint8 y\nuint8 z\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "StringPair.msg"), "string[2] pair\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Labeled.msg"), "string label\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Labels.msg"), "Labeled[] all\nLabeled one\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Mixed.msg"), """
     # A comment line
     uint8 KIND_A = 1
@@ -382,6 +385,45 @@ end
             $override
         end))
     end
+    # An override also needs to keep the layout of the elements of each sequence or string, also in arrays and nested messages.
+    Core.eval(m, :(struct WideLabeled; label::ROSU16String; end))
+    evalimport(m, :(@importrosmsg rosmessages_test/Inner as MutableInner))
+    widestring = "elements of type UInt16 of 2 bytes instead of 1 bytes"
+    for (i, (ros, override, message)) in enumerate(((:Mixed, :(@override more::Sequence{Int32}), "elements of type Int32 of 4 bytes instead of 2 bytes"),
+                                                    (:Mixed, :(@override more::Sequence{NTuple{2, UInt8}}), "alignment 1 instead of 2 bytes"),
+                                                    (:Mixed, :(@override more::Sequence{Boxed}), "Boxed, which is not an isbits type."),
+                                                    (:Mixed, :(@override more::Sequence{MutableInner}), "not an isbits type. Import the ROS type"),
+                                                    (:Mixed, :(@override names::Sequence{UInt8}), "elements of type UInt8 of 1 bytes instead of 24 bytes"),
+                                                    (:Mixed, :(@override name::ROSU16String), widestring),
+                                                    (:Mixed, :(@override names::Sequence{ROSU16String}), widestring),
+                                                    (:Mixed, :(@override xyz::Sequence{Float64}), "neither a sequence nor a string"),
+                                                    (:StringPair, :(@override pair::SVector{2, ROSU16String}), widestring),
+                                                    (:Labels, :(@override all::Sequence{WideLabeled}), widestring),
+                                                    (:Labels, :(@override one::WideLabeled), widestring)))
+        err = try
+            evalimport(m, :(@importrosmsg rosmessages_test/$ros as $(Symbol(:Elements, i)) begin
+                $override
+            end))
+            nothing
+        catch e
+            e isa ArgumentError || rethrow()
+            e
+        end
+        @test err isa ArgumentError && contains(err.msg, message)
+    end
+    # The reimport hint only fits a mutable ROS type.
+    @test_throws r"Boxed, which is not an isbits type\.$" evalimport(m, :(@importrosmsg rosmessages_test/Mixed as BoxedOnly begin
+        @override more::Sequence{Boxed}
+    end))
+    evalimport(m, :(@importrosmsg rosmessages_test/Labels))
+    @latest
+    @test fieldtype(m.Labels, :all) === Sequence{m.Labeled}
+    evalimport(m, :(@importrosmsg rosmessages_test/Mixed as SameElements begin
+        @override name::Sequence{UInt8}
+        @override more::Sequence{Int16}
+    end))
+    @latest
+    @test fieldtype(m.SameElements, :more) === Sequence{Int16} && fieldtype(m.SameElements, :name) === Sequence{UInt8}
     for (name, override) in ((:Wide, :(@override data::NTuple{8, UInt8})),
                              (:Bytes, :(@override data::UInt64)))
         for mutability in (:mutable, :immutable)

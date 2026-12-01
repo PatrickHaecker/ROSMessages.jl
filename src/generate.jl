@@ -624,8 +624,10 @@ function typecode(s::ImportContext, t::TypeSpec)
         rosfields = join((field.name for field in def.fields[f.rosfields]), ", ")
         start_layout = layout.fields[start]
         stop_layout = layout.fields[stop]
-        item = Expr(:tuple, start_layout.offset, stop_layout.offset + stop_layout.size - start_layout.offset)
-        rosfields == string(f.name) || push!(item.args, rosfields)
+        item = Expr(:tuple, Expr(:(=), :offset, start_layout.offset), Expr(:(=), :size, stop_layout.offset + stop_layout.size - start_layout.offset))
+        rosfields == string(f.name) || push!(item.args, Expr(:(=), :rosfields, rosfields))
+        pointers = reduce(vcat, (rospointers(def.fields[i].type, n -> definition!(s, n), layout.fields[i].offset - start_layout.offset) for i in start:stop))
+        isempty(pointers) || push!(item.args, Expr(:(=), :pointers, Tuple(pointers)))
         return item
     end
     push!(code, :(ROSMessages.check_layout($concrete, $(Expr(:tuple, expected...)), $(layout.alignment))))
