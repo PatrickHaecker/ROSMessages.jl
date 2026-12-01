@@ -337,12 +337,19 @@ end
 const ENUMX_INTEGER_TYPES = (Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Int128, UInt128)
 is_enumx_integer_type(T) = T isa DataType && T in ENUMX_INTEGER_TYPES
 
-function enum_type(caller::Module, override_type, original_type::Type)
+function groupbasetype(caller::Module, override_type, original_type::Type)
     T = isnothing(override_type) ? original_type : type_binding(caller, override_type)
     return is_enumx_integer_type(T) ? T : nothing
 end
 
-function constant_enum_groups(properties, types, values)
+# An enum group: the prefix, the indices of its constants, and their suffixes and values of the base type `T`.
+struct ConstantGroup{T <: Integer}
+    prefix::Symbol
+    members::Vector{Int}
+    variants::Vector{Pair{Symbol, T}}
+end
+
+function constantgroups(properties, types, values)
     candidates = Dict{String, Vector{Int}}()
     for (i, property) in enumerate(properties)
         parts = split(string(first(property)), '_')
@@ -354,7 +361,7 @@ function constant_enum_groups(properties, types, values)
 
     prefixes = sort!(collect(keys(candidates)); by = p -> (-count(==('_'), p), -length(p), p))
     assigned = Set{Int}()
-    groups = NamedTuple[]
+    groups = ConstantGroup[]
     for prefix in prefixes
         members = filter(i -> i ∉ assigned, candidates[prefix])
         length(members) >= 2 || continue
@@ -362,29 +369,30 @@ function constant_enum_groups(properties, types, values)
         is_enumx_integer_type(T) || continue
         all(i -> types[i] === T, members) || continue
 
-        prefix_length = length(split(prefix, '_'))
-        variants = Pair{Symbol, Any}[]
-        for i in members
-            suffix = Symbol(join(split(string(first(properties[i])), '_')[prefix_length+1:end], '_'))
-            value = values[i]
-            value isa Integer && typemin(T) <= value <= typemax(T) || break
-            push!(variants, suffix => convert(T, value))
-        end
-        length(variants) == length(members) || continue
+        all(i -> values[i] isa Integer && typemin(T) <= values[i] <= typemax(T), members) || continue
+        variants = Pair{Symbol, T}[Symbol(chopprefix(string(first(properties[i])), "$(prefix)_")) => convert(T, values[i]) for i in members]
         allunique(first.(variants)) || continue
 
-        push!(groups, (prefix = Symbol(prefix), type = T, members = members, variants = variants))
+        push!(groups, ConstantGroup(Symbol(prefix), members, variants))
         union!(assigned, members)
     end
     return groups
 end
 
-function enum_message end
+function groupmessage end
 
 enumx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:EnumX)), QuoteNode(Symbol("@enumx")))
-is_enum_code(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] == enumx_macro()
+isgroupdefinition(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] == enumx_macro()
 
-function enum_code(s::ImportContext, typename::Symbol, def::Definition, group)
+# Whether `T` is the type of the enum `group`, defined by an earlier import of the ROS type `name`.
+function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where B
+    applicable(groupmessage, T) && isrostype(groupmessage(T), name) || return false
+    # Unlike the value-to-name map, symbol_map retains aliases and their order.
+    return T <: Base.Enum && applicable(EnumX.symbol_map, T) && Base.Enums.basetype(T) === B &&
+        EnumX.symbol_map(T) == group.variants
+end
+
+function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup{B}) where B
     prefix = group.prefix
     prefix in s.bindings &&
         throw(ArgumentError("EnumX enum `$prefix` for $(def.name) collides with another binding in $(s.caller)."))
@@ -397,12 +405,7 @@ function enum_code(s::ImportContext, typename::Symbol, def::Definition, group)
         if existing isa Module && nameof(existing) === prefix && parentmodule(existing) === s.caller &&
                 isdefined(existing, type_name)
             existing_type = getfield(existing, type_name)
-            # Unlike the value-to-name map, symbol_map retains aliases and their order.
-            if existing_type isa DataType && existing_type <: Base.Enum && parentmodule(existing_type) === existing &&
-                    applicable(enum_message, existing_type) && applicable(EnumX.symbol_map, existing_type) &&
-                    isrostype(enum_message(existing_type), def.name) &&
-                    Base.Enums.basetype(existing_type) === group.type &&
-                    EnumX.symbol_map(existing_type) == group.variants
+            if existing_type isa DataType && parentmodule(existing_type) === existing && isgrouptype(existing_type, group, def.name)
                 push!(s.bindings, prefix)
                 return Any[]
             end
@@ -419,12 +422,11 @@ function enum_code(s::ImportContext, typename::Symbol, def::Definition, group)
     end
     definition = Expr(:macrocall, enumx_macro(), source,
         Expr(:(=), :T, type_name),
-        Expr(:(::), prefix, typeexpr(group.type)),
+        Expr(:(::), prefix, typeexpr(B)),
         entries)
-    enum_type = Expr(:., prefix, QuoteNode(type_name))
+    group_type = Expr(:., prefix, QuoteNode(type_name))
     message_definition = Expr(:(=),
-        Expr(:call, Expr(:., :ROSMessages, QuoteNode(:enum_message)),
-            Expr(:(::), Expr(:curly, :Type, enum_type))),
+        Expr(:call, Expr(:., :ROSMessages, QuoteNode(:groupmessage)), Expr(:(::), Expr(:curly, :Type, group_type))),
         typename)
     return Any[definition, message_definition]
 end
@@ -470,15 +472,15 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
                 throw(override_error(o.source, "The qualifier of `$(o.target)` needs to be the imported type `$typename`."))
             i = findfirst(p -> first(p) === k.name, properties)
             properties[i] = o.juliafield => value
-            property_types[i] = enum_type(s.caller, o.type, k.type)
+            property_types[i] = groupbasetype(s.caller, o.type, k.type)
         end
     end
     names = first.(properties)
     allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
-    groups = constant_enum_groups(properties, property_types, property_values)
+    groups = constantgroups(properties, property_types, property_values)
     grouped = Set{Int}()
     for group in groups
-        append!(code, enum_code(s, typename, def, group))
+        append!(code, groupcode(s, typename, def, group))
         union!(grouped, group.members)
     end
     properties = [property for (i, property) in enumerate(properties) if !(i in grouped)]
@@ -711,7 +713,7 @@ function printcode(io::IO, ex, spellings::IdDict = IdDict{Any, String}())
         # The parser assigns the generated file's source location when it is included.
         ex.args[2] = nothing
     end
-    if is_enum_code(ex)
+    if isgroupdefinition(ex)
         print(io, Expr(:macrocall, ex.args[1:4]...), " begin")
         foreach(entry -> print(io, "\n    ", entry), ex.args[5].args)
         return print(io, "\nend")
@@ -738,7 +740,7 @@ function render(s::ImportContext, spec::ImportSpec)
         isnothing(text) || (spellings[something(o.default)] = text)
     end
     for ex in s.exprs
-        declaration = is_enum_code(ex) || isexpr(ex, :macrocall, 3) && isexpr(ex.args[3], :struct)
+        declaration = isgroupdefinition(ex) || isexpr(ex, :macrocall, 3) && isexpr(ex.args[3], :struct)
         declaration || continue
         println(io)
         printcode(context, ex, spellings)

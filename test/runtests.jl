@@ -468,7 +468,7 @@ end
     @latest
     @test aliases.STATE.FIRST === aliases.STATE.ALIAS
     @test ROSMessages.EnumX.symbol_map(aliases.STATE.T) == [:FIRST => UInt8(1), :ALIAS => UInt8(1)]
-    @test ROSMessages.enum_message(aliases.STATE.T) === aliases.Aliases
+    @test ROSMessages.groupmessage(aliases.STATE.T) === aliases.Aliases
     @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, []))
     for (name, text) in (
         (MsgName("other", "msg", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
@@ -507,7 +507,7 @@ end
     parametric = newmodule()
     evalimport(parametric, :(@importrosmsg immutable sensor_msgs/NavSatStatus as ParamStatus{T}))
     @latest
-    @test ROSMessages.enum_message(parametric.STATUS.T) === parametric.ParamStatus
+    @test ROSMessages.groupmessage(parametric.STATUS.T) === parametric.ParamStatus
     evalimport(parametric, :(@importrosmsg sensor_msgs/NavSatStatus as OrdinaryStatus))
     @latest
     @test Int8(parametric.STATUS.NO_FIX) == -1
@@ -539,7 +539,7 @@ end
     @latest
     @test fieldtype(diamond.Left, :shared) === fieldtype(diamond.Right, :shared) === diamond.SharedEnum
     @test diamond.STATE.FIRST === diamond.STATE.ALIAS
-    @test ROSMessages.enum_message(diamond.STATE.T) === diamond.SharedEnum
+    @test ROSMessages.groupmessage(diamond.STATE.T) === diamond.SharedEnum
 
     service = newmodule()
     evalimport(service, :(@importrosmsg rosmessages_test/srv/Shared))
@@ -745,8 +745,8 @@ end
             GBAS_FIX = 2
         end
         """)
-    @test !contains(enum_text, "enum_message") && !contains(enum_text, "check_layout")
-    @test ROSMessages.enum_message(enum_module.SERVICE.T) === enum_module.Status
+    @test !contains(enum_text, "groupmessage") && !contains(enum_text, "check_layout")
+    @test ROSMessages.groupmessage(enum_module.SERVICE.T) === enum_module.Status
     evalimport(enum_module, :(@importrosmsg immutable sensor_msgs/NavSatStatus as OtherStatus))
     @latest
     @test UInt16(enum_module.SERVICE.GPS) == 1
