@@ -534,6 +534,72 @@ end
     @test ROSMessages.isgroupdefinition(first(code)) && first(code).args[4] == :(FLAG::Base.UInt128)
 end
 
+@testset "Bit flag groups" begin
+    for (T, values, bitflags) in ((UInt16, [0, 1, 2, 4, 8], true),
+                                  (UInt8, [1, 2, 4], true),
+                                  (UInt8, [0, 2], true),
+                                  (UInt8, [8, 2, 0], true),     # any order
+                                  (UInt8, [0, 1, 2], false),    # consecutive
+                                  (UInt8, [1, 2], false),       # consecutive
+                                  (UInt8, [1, 3, 4], false),    # 3 is no power of two
+                                  (UInt8, [1, 4, 4], false),    # duplicate
+                                  (Int8, [0, 1, 2, 4, 8], false))
+        @test ROSMessages.isbitflaggroup(T.(values)) == bitflags
+    end
+    @test !ROSMessages.isbitflaggroup(UInt8[])
+
+    # A suffix that is no identifier becomes a member like `var"1HZ"`.
+    def = ROSMessages.parse_definition("uint8 RATE_1HZ = 1\nuint8 RATE_FAST = 4", ROSMessages.MsgName("p", "msg", "M"))
+    code = ROSMessages.constantcode(:M, def, [])
+    @test first(code).args[1] == ROSMessages.bitflagx_macro()
+    @test contains(sprint(ROSMessages.printcode, first(code)), "var\"1HZ\" = 0x01")
+    rate_module = newmodule()
+    Core.eval(rate_module, :(struct M end))
+    Core.eval(rate_module, Expr(:toplevel, code...))
+    @latest
+    @test Integer(getproperty(rate_module.RATE, Symbol("1HZ")) | rate_module.RATE.FAST) === 0x05
+
+    m = newmodule()
+    evalimport(m, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status))
+    evalimport(m, :(@importrosmsg sensor_msgs/NavSatFix))
+    @latest
+    @test m.SERVICE.T <: ROSMessages.BitFlags.BitFlag && m.STATUS.T <: Enum && m.COVARIANCE_TYPE.T <: Enum
+    @test UInt16(m.SERVICE.GPS | m.SERVICE.GALILEO) == 0x0009
+    @test ROSMessages.groupmessage(m.SERVICE.T) === m.Status
+    # A second import of the same ROS type reuses the bit flags.
+    evalimport(m, :(@importrosmsg sensor_msgs/NavSatStatus as MutableStatus))
+    @latest
+    @test UInt16(m.SERVICE.COMPASS) == 0x0004
+
+    name = MsgName("sensor_msgs", "msg", "NavSatStatus")
+    context = ROSMessages.ImportContext(m)
+    for text in ("uint16 SERVICE_GPS=1\nuint16 SERVICE_GLONASS=4", "uint8 SERVICE_GPS=1\nuint8 SERVICE_GLONASS=4")
+        err = try
+            ROSMessages.constantcode(context, :Status, parse_definition(text, name), [])
+            nothing
+        catch e
+            e isa ArgumentError || rethrow()
+            e
+        end
+        @test err isa ArgumentError && contains(err.msg, "BitFlags flag `SERVICE`")
+    end
+
+    type_name_module = newmodule()
+    type_name_def = parse_definition("uint8 FLAG_T=1\nuint8 FLAG_OTHER=4", MsgName("rosmessages_test", "msg", "FlagName"))
+    Core.eval(type_name_module, :(struct FlagName end))
+    Core.eval(type_name_module, :(ROSMessages.rosname(::Type{FlagName}) = "rosmessages_test/msg/FlagName"))
+    type_name_code = ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, [])
+    @test sprint(ROSMessages.printcode, first(type_name_code)) == """
+        ROSMessages.BitFlags.@bitflagx T = T_ FLAG::UInt8 begin
+            T = 0x01
+            OTHER = 0x04
+        end"""
+    Core.eval(type_name_module, Expr(:toplevel, type_name_code...))
+    @latest
+    @test type_name_module.FLAG.T | type_name_module.FLAG.OTHER == type_name_module.FLAG.T_(5)
+    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, []))
+end
+
 @testset "Enum groups in nested imports" begin
     share = joinpath(PREFIX, "share", "rosmessages_test")
     definefile(joinpath(share, "msg", "SharedEnum.msg"),
@@ -743,7 +809,7 @@ end
     enum_text = read(enum_file, String)
     @test !contains(enum_text, "#=")
     @test contains(enum_text, """
-        ROSMessages.EnumX.@enumx T = T SERVICE::UInt16 begin
+        ROSMessages.BitFlags.@bitflagx T = T SERVICE::UInt16 begin
             UNKNOWN = 0x0000
             GPS = 0x0001
             GLONASS = 0x0002

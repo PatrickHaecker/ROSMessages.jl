@@ -51,7 +51,9 @@ A service defines the two types `TypeName_Request` and `TypeName_Response`:
 Overrides, type parameters and supertypes are not supported for services, yet.
 
 ### Constants
-Integer constants sharing the longest underscore-delimited prefix and the same type are grouped into an EnumX module named by that prefix, with the suffixes as enum members. For example, importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` and `SERVICE.GPS` in the importing module. Constants that do not form a group remain type properties. Duplicate values are represented as EnumX aliases. An existing binding with the group name causes an import error.
+Integer constants sharing the longest underscore-delimited prefix and the same type are grouped into an EnumX module named by that prefix, with the suffixes as enum members. For example, importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Constants that do not form a group remain type properties. Duplicate values are represented as EnumX aliases. An existing binding with the group name causes an import error.
+
+A group of unsigned, distinct, non-consecutive values, each zero or a power of two, is a bit mask instead. It becomes a [BitFlags.jl](https://github.com/jmert/BitFlags.jl) module, whose members combine with `|`, e.g. `SERVICE.GPS | SERVICE.GALILEO` for `sensor_msgs/NavSatStatus`. Consecutive values like `0, 1, 2` fit both readings and are created as an enum.
 
 ### Mutability of Message Types
 Types used as a message currently need to be `mutable`. However, to match the ROS memory layout, types used within a message need to be `immutable`. To use the same ROS type both as a message and as part of another message, you need to import it twice with different mutability and rename one of both during import as described above.
@@ -169,7 +171,7 @@ The imported type can have type parameters, which its fields do not need to use,
 RCLC uses this to type point clouds by their point type.
 
 ### Generated Files
-`@importrosmsg` defines the types and their methods. With `in "file.jl"`, it also writes the struct and enum declarations to `file.jl`, relative to the file containing the call:
+`@importrosmsg` defines the types and their methods. With `in "file.jl"`, it also writes the struct, enum and bit flag declarations to `file.jl`, relative to the file containing the call:
 
 ```julia
 @importrosmsg immutable ros_package_name/ROSMsgName as MyType in "gen/MyType.jl" begin

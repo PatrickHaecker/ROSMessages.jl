@@ -334,7 +334,7 @@ function type_binding(caller::Module, x)
     return nothing
 end
 
-# Whether `T` can be the base type of an enum group. `Bool` is excluded, so ROS `bool` constants stay plain constants.
+# Whether `T` can be the base type of an enum or bit flag group. `Bool` is excluded, so ROS `bool` constants stay plain constants.
 isgroupbasetype(T) = T isa DataType && isprimitivetype(T) && T <: Integer && T !== Bool
 
 function groupbasetype(caller::Module, override_type, original_type::Type)
@@ -342,9 +342,28 @@ function groupbasetype(caller::Module, override_type, original_type::Type)
     return isgroupbasetype(T) ? T : nothing
 end
 
-# An enum group: the prefix, the indices of its constants, and their suffixes and values of the base type `T`.
+"""
+    isbitflaggroup(values::AbstractVector{<:Integer})
+
+Return whether the constant `values` are bit flags rather than enum values.
+
+They are if their element type is unsigned and the values are distinct, each zero or a power of two, and not consecutive, so `0, 1, 2, 4, 8` are bit flags. Consecutive values like `0, 1, 2` fit both readings and stay enum values.
+
+```jldoctest; setup = :(using ROSMessages: isbitflaggroup)
+julia> isbitflaggroup(UInt16[0, 1, 2, 4, 8]), isbitflaggroup(UInt8[0, 1, 2])
+(true, false)
+```
+"""
+function isbitflaggroup(values::AbstractVector{T}) where T <: Integer
+    T <: Unsigned && !isempty(values) && allunique(values) && all(v -> iszero(v) || ispow2(v), values) || return false
+    lo, hi = extrema(values)
+    return hi - lo != length(values) - 1
+end
+
+# An enum or bit flag group: the prefix, the indices of its constants, and their suffixes and values of the base type `T`.
 struct ConstantGroup{T <: Integer}
     prefix::Symbol
+    bitflags::Bool
     members::Vector{Int}
     variants::Vector{Pair{Symbol, T}}
 end
@@ -373,7 +392,8 @@ function constantgroups(properties, types, values)
         variants = Pair{Symbol, T}[Symbol(chopprefix(string(first(properties[i])), "$(prefix)_")) => convert(T, values[i]) for i in members]
         allunique(first.(variants)) || continue
 
-        push!(groups, ConstantGroup(Symbol(prefix), members, variants))
+        bitflags = isbitflaggroup(last.(variants))
+        push!(groups, ConstantGroup(Symbol(prefix), bitflags, members, variants))
         union!(assigned, members)
     end
     return groups
@@ -382,21 +402,29 @@ end
 function groupmessage end
 
 enumx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:EnumX)), QuoteNode(Symbol("@enumx")))
-isgroupdefinition(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] == enumx_macro()
+bitflagx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:BitFlags)), QuoteNode(Symbol("@bitflagx")))
+isgroupdefinition(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] in (enumx_macro(), bitflagx_macro())
 
-# Whether `T` is the type of the enum `group`, defined by an earlier import of the ROS type `name`.
+# Whether `T` is the type of the enum or bit flag `group`, defined by an earlier import of the ROS type `name`.
 function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where B
     applicable(groupmessage, T) && isrostype(groupmessage(T), name) || return false
-    # Unlike the value-to-name map, symbol_map retains aliases and their order.
-    return T <: Base.Enum && applicable(EnumX.symbol_map, T) && Base.Enums.basetype(T) === B &&
-        EnumX.symbol_map(T) == group.variants
+    return if group.bitflags
+        # The name map is sorted by value, which is unique for bit flags.
+        T <: BitFlags.BitFlag && applicable(BitFlags.namemap, T) && BitFlags.basetype(T) === B &&
+            collect(pairs(BitFlags.namemap(T))) == sort(group.variants; by = last)
+    else
+        # Unlike the value-to-name map, symbol_map retains aliases and their order.
+        T <: Base.Enum && applicable(EnumX.symbol_map, T) && Base.Enums.basetype(T) === B &&
+            EnumX.symbol_map(T) == group.variants
+    end
 end
 
 # `basetype` is the expression of the base type of `group` as written in the import, resolved in the caller module.
 function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup, basetype::Union{Symbol, Expr, GlobalRef, QuoteNode})
     prefix = group.prefix
+    kind = group.bitflags ? "BitFlags flag" : "EnumX enum"
     prefix in s.bindings &&
-        throw(ArgumentError("EnumX enum `$prefix` for $(def.name) collides with another binding in $(s.caller)."))
+        throw(ArgumentError("$kind `$prefix` for $(def.name) collides with another binding in $(s.caller)."))
     type_name = :T
     while type_name in first.(group.variants)
         type_name = Symbol(type_name, "_")
@@ -411,7 +439,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
                 return Any[]
             end
         end
-        throw(ArgumentError("EnumX enum `$prefix` for $(def.name) collides with an existing binding in $(s.caller)."))
+        throw(ArgumentError("$kind `$prefix` for $(def.name) collides with an existing binding in $(s.caller)."))
     end
     push!(s.bindings, prefix)
     entries = Expr(:block, (Expr(:(=), name, value) for (name, value) in group.variants)...)
@@ -421,7 +449,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
     else
         s.source
     end
-    definition = Expr(:macrocall, enumx_macro(), source,
+    definition = Expr(:macrocall, group.bitflags ? bitflagx_macro() : enumx_macro(), source,
         Expr(:(=), :T, type_name),
         Expr(:(::), prefix, basetype),
         entries)
@@ -663,7 +691,7 @@ Define a Julia struct with the memory layout of the C struct of a ROS message, r
 
 The type is mutable unless `immutable` is given, because a message needs a fixed address for C to read and write it. A type contained in another message needs to be immutable, as C stores it inline. A service (`srv/`) defines the two types `TypeName_Request` and `TypeName_Response`. Nested message types are defined as immutable types named like the message, unless the module has an immutable type for them already. `@kwdef` provides keyword and zero-argument constructors with the ROS defaults; a mutable type additionally gets a reconstructor (see [`@kwdef!`](@ref)) and `copy!`.
 
-With `in "file.jl"`, the struct and enum declarations are written to that file, relative to the calling file, whenever they change. The macro defines the types and methods itself; the generated file is not included.
+With `in "file.jl"`, the struct, enum and bit flag declarations are written to that file, relative to the calling file, whenever they change. The macro defines the types and methods itself; the generated file is not included.
 
 `@importrosmsg` needs to be a top-level statement of its own, not part of a function, a `let` block or another expression: types, parameters, supertypes and overrides can only use global names, and nested types are found among the types defined by earlier statements.
 
@@ -709,7 +737,7 @@ function tidy(ex::Expr, spellings::IdDict)
 end
 tidy(x, _) = x
 
-# Print structs and enum blocks inside macro calls with the usual indentation, which `print` would double.
+# Print structs and enum and bit flag blocks inside macro calls with the usual indentation, which `print` would double.
 function printcode(io::IO, ex, spellings::IdDict = IdDict{Any, String}())
     ex = tidy(Base.remove_linenums!(ex), spellings)
     if ex isa Expr && ex.head === :macrocall && length(ex.args) >= 2 && ex.args[2] isa LineNumberNode
