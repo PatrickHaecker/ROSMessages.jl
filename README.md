@@ -170,7 +170,7 @@ Added fields and changed types of fields without overridden types change the imp
 Precompiled modules depend on the `.msg` and `.srv` files they import, so changing such a file, e.g. with `colcon build`, recompiles them.
 
 ### Tests
-Run the tests with `julia --project -e 'using Pkg; Pkg.test()'`. The tests use their own message definitions and do not require a ROS installation. If ROS message headers are available through `AMENT_PREFIX_PATH` and a C compiler is installed, an additional test compares the computed layouts against those headers.
+Run the tests with `julia --project -e 'using Pkg; Pkg.test()'`. The tests use their own message definitions and do not require a ROS installation. They also run the examples in the docstrings. If ROS message headers are available through `AMENT_PREFIX_PATH` and a C compiler is installed, an additional test compares the computed layouts against those headers.
 
 ### Type Parameters and Supertype
 The imported type can have type parameters, which its fields do not need to use, and a supertype:

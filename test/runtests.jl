@@ -1,6 +1,7 @@
 using ROSMessages
 using ROSMessages: MsgName, Override, parse_definition, parse_type, parse_value, splitoverrides, juliafields, read_definition, clayout, check_layout, importrosmsg
 using Aqua
+using Documenter
 using StaticArrays
 using Test
 using Unitful
@@ -71,6 +72,7 @@ definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Mixed.msg"), ""
     Inner[<=3] more
     """)
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "srv", "Echo.srv"), "string text\n---\nstring text\nbool ok\n")
+definefile(joinpath(PREFIX, "share", "example_interfaces", "srv", "AddTwoInts.srv"), "int64 a\nint64 b\n---\nint64 sum\n")
 ENV["AMENT_PREFIX_PATH"] = join([PREFIX; INSTALLED_PREFIXES], ':')
 
 newmodule() = (m = Module(); Core.eval(m, :(using ROSMessages, StaticArrays, Unitful)); m)
@@ -948,6 +950,12 @@ end
     evalimport(enum_module, :(@importrosmsg immutable sensor_msgs/NavSatStatus as OtherStatus))
     @latest
     @test UInt16(enum_module.SERVICE.GPS) == 1
+end
+
+# The examples in the docstrings read the message definitions of the test prefix and name everything but the exported API with the `ROSMessages.` prefix.
+@testset "Doctests" begin
+    DocMeta.setdocmeta!(ROSMessages, :DocTestSetup, :(using ROSMessages); recursive = true)
+    doctest(ROSMessages; manual = false)
 end
 
 # Compare the layouts computed from the definitions with the C headers of all installed messages and service parts.
