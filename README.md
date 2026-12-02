@@ -55,6 +55,8 @@ Integer constants sharing the longest underscore-delimited prefix and the same t
 
 A group of unsigned, distinct, non-consecutive values, each zero or a power of two, is a bit mask instead. It becomes a [BitFlags.jl](https://github.com/jmert/BitFlags.jl) module, whose members combine with `|`, e.g. `SERVICE.GPS | SERVICE.GALILEO` for `sensor_msgs/NavSatStatus`. Consecutive values like `0, 1, 2` fit both readings and are created as an enum.
 
+A field holding the values of a group has the type of the group: `status::STATUS.T` and `service::SERVICE.T` in `sensor_msgs/NavSatStatus`, and `position_covariance_type::COVARIANCE_TYPE.T` in `sensor_msgs/NavSatFix`. A group fits a field if the field name contains the group prefix, ignoring case, and the field holds integers of the group's type, alone or in an array or sequence. Of several groups fitting a field, the longest prefix wins, and of several fields fitting a group, the field closest to the group's constants in the `.msg` file wins. The default of such a field is the member with the ROS default value, or the ROS default value as bits of the group type if no member has it. A field type override replaces the group type, see [Field Type Override](#field-type-override).
+
 ### Mutability of Message Types
 Types used as a message currently need to be `mutable`. However, to match the ROS memory layout, types used within a message need to be `immutable`. To use the same ROS type both as a message and as part of another message, you need to import it twice with different mutability and rename one of both during import as described above.
 
@@ -99,6 +101,15 @@ end
 ```
 
 Without a default value override, the default of a field with an overridden type is `NewTypeX()`.
+
+A field type override replaces the type of the field's constant group, and the groups are defined before the type, so an override can use them as well:
+
+```julia
+@importrosmsg sensor_msgs/NavSatStatus begin
+    @override status::STATUS.T = STATUS.FIX
+    @override service::UInt16 = 0
+end
+```
 
 #### Default Value Override
 A default value override is done as in the [`@kwdef`](https://docs.julialang.org/en/v1/base/base/#Base.@kwdef) macro:

@@ -1,5 +1,5 @@
 using ROSMessages
-using ROSMessages: MsgName, Override, parse_definition, parse_type, parse_value, apply_overrides, read_definition, clayout, check_layout, importrosmsg
+using ROSMessages: MsgName, Override, parse_definition, parse_type, parse_value, splitoverrides, juliafields, read_definition, clayout, check_layout, importrosmsg
 using Aqua
 using StaticArrays
 using Test
@@ -205,7 +205,10 @@ end
 
 @testset "Override application" begin
     def = parse_definition("int32 X = 1\nfloat64 latitude\nfloat64 longitude\nuint8 status\nint32 Y = 2", MsgName("p", "msg", "Fix"))
-    apply(lines...) = apply_overrides(def, Override[Override(l) for l in lines], identity)
+    function apply(lines...)
+        fieldoverrides, constants = splitoverrides(def, Override[Override(l) for l in lines])
+        return juliafields(def, fieldoverrides, identity, Dict{Int, ROSMessages.ConstantGroup}()), constants
+    end
     fields, constants = apply(:(@override X as Z::Flag), :(@override (latitude, longitude) as position::Position = Position(0, 0)), :(@override status = 3))
     @test [(f.name, f.type, f.default, f.rosfields) for f in fields] == [(:position, :Position, :(Position(0, 0)), 1:2), (:status, :UInt8, 3, 3:3)]
     @test [(c.name, o.juliafield, o.type) for (c, o) in constants] == [(:X, :Z, :Flag)]
@@ -505,13 +508,13 @@ end
     context = ROSMessages.ImportContext(aliases)
     push!(context.bindings, :Aliases)
     code = ROSMessages.constantcode(context, :Aliases, def, [])
-    @test first(code).args[2] == LineNumberNode(10, Symbol("aliases.msg"))
-    Core.eval(aliases, Expr(:toplevel, code...))
+    @test first(code.definitions).args[2] == LineNumberNode(10, Symbol("aliases.msg"))
+    Core.eval(aliases, Expr(:toplevel, code.definitions..., code.code...))
     @latest
     @test aliases.STATE.FIRST === aliases.STATE.ALIAS
     @test ROSMessages.EnumX.symbol_map(aliases.STATE.T) == [:FIRST => UInt8(1), :ALIAS => UInt8(1)]
     @test ROSMessages.groupmessage(aliases.STATE.T) === aliases.Aliases
-    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, []))
+    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, []).definitions)
     for (name, text) in (
         (MsgName("other", "msg", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
         (MsgName("rosmessages_test", "srv", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
@@ -535,16 +538,16 @@ end
     Core.eval(type_name_module, :(ROSMessages.rosname(::Type{TypeName}) = "rosmessages_test/msg/TypeName"))
     type_name_code = ROSMessages.constantcode(
         ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, [])
-    @test sprint(ROSMessages.printcode, first(type_name_code)) == """
+    @test sprint(ROSMessages.printcode, first(type_name_code.definitions)) == """
         ROSMessages.EnumX.@enumx T = T_ STATE::UInt8 begin
             T = 0x01
             OTHER = 0x02
         end"""
-    Core.eval(type_name_module, Expr(:toplevel, type_name_code...))
+    Core.eval(type_name_module, Expr(:toplevel, type_name_code.definitions..., type_name_code.code...))
     @latest
     @test type_name_module.STATE.T == type_name_module.STATE.T_(1)
     @test isempty(ROSMessages.constantcode(
-        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, []))
+        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, []).definitions)
 
     parametric = newmodule()
     evalimport(parametric, :(@importrosmsg immutable sensor_msgs/NavSatStatus as ParamStatus{T}))
@@ -557,7 +560,7 @@ end
     callsite = LineNumberNode(42, :source)
     source_context = ROSMessages.ImportContext(newmodule(), callsite)
     push!(source_context.bindings, :Aliases)
-    source_code = ROSMessages.constantcode(source_context, :Aliases, def, [])
+    source_code = ROSMessages.constantcode(source_context, :Aliases, def, []).definitions
     @test first(source_code).args[2] == callsite
     @test !contains(sprint(ROSMessages.printcode, first(source_code)), "#=")
 end
@@ -572,7 +575,7 @@ end
     # The base type is the override expression as written.
     def = ROSMessages.parse_definition("uint16 FLAG_A = 1\nuint16 FLAG_B = 2\nuint16 FLAG_C = 4", ROSMessages.MsgName("p", "msg", "M"))
     constants = [(k, ROSMessages.Override(:(@override $(k.name)::Base.UInt128))) for k in def.constants]
-    code = ROSMessages.constantcode(:M, def, constants)
+    code = ROSMessages.constantcode(:M, def, constants).definitions
     @test ROSMessages.isgroupdefinition(first(code)) && first(code).args[4] == :(FLAG::Base.UInt128)
 end
 
@@ -593,11 +596,11 @@ end
     # A suffix that is no identifier becomes a member like `var"1HZ"`.
     def = ROSMessages.parse_definition("uint8 RATE_1HZ = 1\nuint8 RATE_FAST = 4", ROSMessages.MsgName("p", "msg", "M"))
     code = ROSMessages.constantcode(:M, def, [])
-    @test first(code).args[1] == ROSMessages.bitflagx_macro()
-    @test contains(sprint(ROSMessages.printcode, first(code)), "var\"1HZ\" = 0x01")
+    @test first(code.definitions).args[1] == ROSMessages.bitflagx_macro()
+    @test contains(sprint(ROSMessages.printcode, first(code.definitions)), "var\"1HZ\" = 0x01")
     rate_module = newmodule()
     Core.eval(rate_module, :(struct M end))
-    Core.eval(rate_module, Expr(:toplevel, code...))
+    Core.eval(rate_module, Expr(:toplevel, code.definitions..., code.code...))
     @latest
     @test Integer(getproperty(rate_module.RATE, Symbol("1HZ")) | rate_module.RATE.FAST) === 0x05
 
@@ -631,15 +634,74 @@ end
     Core.eval(type_name_module, :(struct FlagName end))
     Core.eval(type_name_module, :(ROSMessages.rosname(::Type{FlagName}) = "rosmessages_test/msg/FlagName"))
     type_name_code = ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, [])
-    @test sprint(ROSMessages.printcode, first(type_name_code)) == """
+    @test sprint(ROSMessages.printcode, first(type_name_code.definitions)) == """
         ROSMessages.BitFlags.@bitflagx T = T_ FLAG::UInt8 begin
             T = 0x01
             OTHER = 0x04
         end"""
-    Core.eval(type_name_module, Expr(:toplevel, type_name_code...))
+    Core.eval(type_name_module, Expr(:toplevel, type_name_code.definitions..., type_name_code.code...))
     @latest
     @test type_name_module.FLAG.T | type_name_module.FLAG.OTHER == type_name_module.FLAG.T_(5)
-    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, []))
+    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, []).definitions)
+end
+
+@testset "Constant group field types" begin
+    m = newmodule()
+    evalimport(m, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status))
+    evalimport(m, :(@importrosmsg sensor_msgs/NavSatFix))
+    @latest
+    @test fieldtype(m.Status, :status) === m.STATUS.T && fieldtype(m.Status, :service) === m.SERVICE.T
+    @test fieldtype(m.NavSatFix, :position_covariance_type) === m.COVARIANCE_TYPE.T
+    @test m.Status().status === m.STATUS.UNKNOWN && m.Status().service === m.SERVICE.UNKNOWN
+    @test m.Status(service = m.SERVICE.GPS | m.SERVICE.GALILEO).service == m.SERVICE.GPS | m.SERVICE.GALILEO
+
+    # An override can set the group type, replace it, or rename the field and keep it.
+    overridden = newmodule()
+    evalimport(overridden, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status begin
+        @override status as state::STATUS.T = STATUS.FIX
+        @override service::UInt16 = 0
+    end))
+    @latest
+    @test fieldtype(overridden.Status, :state) === overridden.STATUS.T && overridden.Status().state === overridden.STATUS.FIX
+    @test fieldtype(overridden.Status, :service) === UInt16
+    renamed = newmodule()
+    evalimport(renamed, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status begin
+        @override status as state
+    end))
+    @latest
+    @test fieldtype(renamed.Status, :state) === renamed.STATUS.T
+
+    definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Modes.msg"), """
+        uint8 MODE_OFF = 0
+        uint8 MODE_ON = 1
+        uint8[2] modes [1, 0]
+        float64 mode_time
+        uint8 LEVEL_LOW = 0
+        uint8 LEVEL_HIGH = 1
+        uint8[] levels
+        uint8 last_mode
+        uint8 POWER_STATUS_OK = 0
+        uint8 POWER_STATUS_LOW = 1
+        uint8 POWER_HEALTH_GOOD = 0
+        uint8 POWER_HEALTH_BAD = 1
+        uint8 power_status
+        uint8 power_health
+        uint8 STATE_A = 1
+        uint8 STATE_B = 2
+        uint8 state
+        """)
+    modes = newmodule()
+    evalimport(modes, :(@importrosmsg immutable rosmessages_test/Modes))
+    @latest
+    Modes = modes.Modes
+    @test fieldtype(Modes, :modes) === SVector{2, modes.MODE.T} && Modes().modes == SVector(modes.MODE.ON, modes.MODE.OFF)
+    @test fieldtype(Modes, :levels) === Sequence{modes.LEVEL.T}
+    # A field of another type does not fit, and of several fitting fields the closest one wins.
+    @test fieldtype(Modes, :mode_time) === Float64 && fieldtype(Modes, :last_mode) === UInt8
+    # Groups with overlapping values stay apart.
+    @test fieldtype(Modes, :power_status) === modes.POWER_STATUS.T && fieldtype(Modes, :power_health) === modes.POWER_HEALTH.T
+    # The default keeps the bits of the ROS default, which need not be a member.
+    @test fieldtype(Modes, :state) === modes.STATE.T && UInt8(Modes().state) === 0x00
 end
 
 @testset "Enum groups in nested imports" begin
@@ -865,6 +927,11 @@ end
             FIX = 0
             SBAS_FIX = 1
             GBAS_FIX = 2
+        end
+
+        ROSMessages.@kwdef! mutable struct Status
+            status::STATUS.T = STATUS.UNKNOWN
+            service::SERVICE.T = SERVICE.UNKNOWN
         end
         """)
     @test !contains(enum_text, "groupmessage") && !contains(enum_text, "check_layout")

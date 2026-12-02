@@ -194,30 +194,26 @@ function juliadefault(::Type{SVector{N, T}}, default, reference) where {N, T}
 end
 
 """
-    apply_overrides(def::Definition, overrides, reference)
+    splitoverrides(def::Definition, overrides)
 
-Return the [`JuliaField`](@ref)s of `def` with `overrides` applied, and the pairs of overridden constants and their overrides.
-
-`reference(name::MsgName)` returns the expression of the Julia type of a nested message, defining it if needed. It is only called for fields whose type is not overridden.
+Return the overrides of fields of `def` by the name of their first ROS field, and the pairs of overridden constants and their overrides, after checking that `overrides` follow the order of `def`.
 
 ```jldoctest
-julia> def = ROSMessages.parse_definition("int32 X = 1\\nfloat64 latitude\\nfloat64 longitude\\nuint8 status", ROSMessages.MsgName("p", "msg", "Fix"));
+julia> def = ROSMessages.parse_definition("int32 X = 1\\nfloat64 lat\\nfloat64 lon", ROSMessages.MsgName("p", "msg", "Fix"));
 
-julia> overrides = ROSMessages.Override.([:(@override X as Y), :(@override (latitude, longitude) as position::Position)]);
+julia> overrides = ROSMessages.Override.([:(@override X as Y), :(@override (lat, lon) as position::Position)]);
 
-julia> fields, constants = ROSMessages.apply_overrides(def, overrides, identity);
+julia> fieldoverrides, constants = ROSMessages.splitoverrides(def, overrides);
 
-julia> [(f.name, f.type, f.default, f.rosfields) for f in fields]
-2-element Vector{Tuple{Symbol, Symbol, Any, UnitRange{Int64}}}:
- (:position, :Position, :(Position()), 1:2)
- (:status, :UInt8, 0x00, 3:3)
+julia> collect(keys(fieldoverrides)), [(k.name, o.juliafield) for (k, o) in constants]
+([:lat], [(:X, :Y)])
 
-julia> ROSMessages.apply_overrides(def, reverse(overrides), identity)
+julia> ROSMessages.splitoverrides(def, reverse(overrides))
 ERROR: ArgumentError: none:1: Overrides need to follow the order of p/msg/Fix, but `X` comes before the previous override.
 [...]
 ```
 """
-function apply_overrides(def::Definition, overrides::Vector{Override}, reference)
+function splitoverrides(def::Definition, overrides::Vector{Override})
     fieldoverrides = Dict{Symbol, Override}()
     constants = Tuple{Constant, Override}[]
     previous = -1
@@ -248,19 +244,41 @@ function apply_overrides(def::Definition, overrides::Vector{Override}, reference
         end
         previous = line
     end
+    return fieldoverrides, constants
+end
 
+"""
+    juliafields(def::Definition, fieldoverrides, reference, groups)
+
+Return the [`JuliaField`](@ref)s of `def` with `fieldoverrides` (see [`splitoverrides`](@ref)) applied.
+
+`reference(name::MsgName)` returns the expression of the Julia type of a nested message, defining it if needed. It is only called for fields whose type is not overridden. `groups` maps the index of a field to its constant group (see [`fieldgroups`](@ref)), whose type replaces the integer type of the field unless an override sets a type, so `uint8 status` becomes `status::STATUS.T`.
+
+```jldoctest
+julia> def = ROSMessages.parse_definition("float64 lat\\nfloat64 lon\\nuint8 status", ROSMessages.MsgName("p", "msg", "Fix"));
+
+julia> fieldoverrides, _ = ROSMessages.splitoverrides(def, [ROSMessages.Override(:(@override (lat, lon) as position::Position))]);
+
+julia> foreach(f -> println(f.name, "::", f.type, " = ", f.default), ROSMessages.juliafields(def, fieldoverrides, identity, Dict()))
+position::Position = Position()
+status::UInt8 = 0
+```
+"""
+function juliafields(def::Definition, fieldoverrides::Dict{Symbol, Override}, reference, groups::AbstractDict)
     fields = JuliaField[]
     i = 1
     while i <= length(def.fields)
         f = def.fields[i]
         o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line)))
-        if isnothing(o.type)
-            type, default = juliatype(f.type, reference), juliadefault(f.type, f.default, reference)
-        else
+        if !isnothing(o.type)
             type, default = o.type, :($(o.type)())
+        elseif haskey(groups, i)
+            type, default = groupfield(f.type, groups[i], f.default)
+        else
+            type, default = juliatype(f.type, reference), juliadefault(f.type, f.default, reference)
         end
         push!(fields, JuliaField(o.juliafield, type, something(o.default, default), i:i + length(o.rosnames) - 1))
         i += length(o.rosnames)
     end
-    return fields, constants
+    return fields
 end
