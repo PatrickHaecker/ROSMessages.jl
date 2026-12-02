@@ -100,14 +100,14 @@ For a field type override you need to list the type override after the msg name 
 end
 ```
 
-Without a default value override, the default of a field with an overridden type is `NewTypeX()`.
+Without a default value override, the default of a field with an overridden type is `NewTypeX()`. For a numeric ROS field, a `Real` type gets the ROS default converted, e.g. `UInt16(0x0000)`, and another primitive type of the same size, like an enum or bit flag type, gets its bits.
 
 A field type override replaces the type of the field's constant group, and the groups are defined before the type, so an override can use them as well:
 
 ```julia
 @importrosmsg sensor_msgs/NavSatStatus begin
     @override status::STATUS.T = STATUS.FIX
-    @override service::UInt16 = 0
+    @override service::UInt16
 end
 ```
 

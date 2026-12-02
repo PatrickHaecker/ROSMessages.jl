@@ -194,6 +194,23 @@ function juliadefault(::Type{SVector{N, T}}, default, reference) where {N, T}
 end
 
 """
+    overridedefault(T::Type, value::Real)
+
+Return the default of a field whose ROS type is numeric with the default `value`, if an override sets its type to `T` without a default.
+
+A `Real` type gets `value` converted, so `@override service::UInt16` has the default `0x0000`. Another primitive type of the size of `value`, like an enum or bit flag type, gets the bits of `value`, and any other type is called without arguments.
+
+```jldoctest
+julia> @enum Level::Int8 low high
+
+julia> ROSMessages.overridedefault(Int16, Int8(-2)), ROSMessages.overridedefault(Level, Int8(1))
+(-2, high)
+```
+"""
+overridedefault(::Type{T}, value::Real) where T <: Real = T(value)
+overridedefault(::Type{T}, value::Real) where T = isprimitivetype(T) && sizeof(T) == sizeof(value) ? reinterpret(T, value) : T()
+
+"""
     splitoverrides(def::Definition, overrides)
 
 Return the overrides of fields of `def` by the name of their first ROS field, and the pairs of overridden constants and their overrides, after checking that `overrides` follow the order of `def`.
@@ -271,7 +288,12 @@ function juliafields(def::Definition, fieldoverrides::Dict{Symbol, Override}, re
         f = def.fields[i]
         o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line)))
         if !isnothing(o.type)
-            type, default = o.type, :($(o.type)())
+            type = o.type
+            default = if length(o.rosnames) == 1 && f.type <: Real
+                :(ROSMessages.overridedefault($type, $(literal(juliadefault(f.type, f.default, reference), f.type))))
+            else
+                :($type())
+            end
         elseif haskey(groups, i)
             type, default = groupfield(f.type, groups[i], f.default)
         else

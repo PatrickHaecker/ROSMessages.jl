@@ -212,7 +212,8 @@ end
     fields, constants = apply(:(@override X as Z::Flag), :(@override (latitude, longitude) as position::Position = Position(0, 0)), :(@override status = 3))
     @test [(f.name, f.type, f.default, f.rosfields) for f in fields] == [(:position, :Position, :(Position(0, 0)), 1:2), (:status, :UInt8, 3, 3:3)]
     @test [(c.name, o.juliafield, o.type) for (c, o) in constants] == [(:X, :Z, :Flag)]
-    @test apply(:(@override status::Status))[1][3].default == :(Status())
+    @test apply(:(@override status::Status))[1][3].default == :(ROSMessages.overridedefault(Status, UInt8(0x00)))
+    @test apply(:(@override (latitude, longitude) as position::Position))[1][1].default == :(Position())
     for invalid in ((:(@override latitude), :(@override X)),                      # order
                     (:(@override longitude), :(@override longitude)),             # duplicate
                     (:(@override missing),),                                      # unknown
@@ -659,11 +660,19 @@ end
     overridden = newmodule()
     evalimport(overridden, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status begin
         @override status as state::STATUS.T = STATUS.FIX
-        @override service::UInt16 = 0
+        @override service::UInt16
     end))
     @latest
     @test fieldtype(overridden.Status, :state) === overridden.STATUS.T && overridden.Status().state === overridden.STATUS.FIX
-    @test fieldtype(overridden.Status, :service) === UInt16
+    @test fieldtype(overridden.Status, :service) === UInt16 && overridden.Status().service === 0x0000
+    # Without a default, an override gets the ROS default, converted or as bits of an enum or bit flag type.
+    widened = newmodule()
+    evalimport(widened, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status begin
+        @override status::STATUS.T
+        @override service::SERVICE.T
+    end))
+    @latest
+    @test widened.Status().status === widened.STATUS.UNKNOWN && widened.Status().service === widened.SERVICE.UNKNOWN
     renamed = newmodule()
     evalimport(renamed, :(@importrosmsg immutable sensor_msgs/NavSatStatus as Status begin
         @override status as state
