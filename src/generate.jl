@@ -360,18 +360,28 @@ function isbitflaggroup(values::AbstractVector{T}) where T <: Integer
     return hi - lo != length(values) - 1
 end
 
-# An enum or bit flag group: the prefix, the indices of its constants, and their suffixes and values of the base type `T`.
+# A constant of a message as a property of its type, with its override applied: the property name, the expression of its value, the parsed ROS value, and the base type for a constant group with the expression of that type, both `nothing` unless the constant can be part of a group.
+struct ConstantProperty
+    name::Symbol
+    value::Any
+    rosvalue::Any
+    basetype::Union{DataType, Nothing}
+    basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode, Nothing}
+end
+
+# An enum or bit flag group: the prefix, the expression of the base type `T` as written in the import, the indices of its constants, and their suffixes and values.
 struct ConstantGroup{T <: Integer}
     prefix::Symbol
+    basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode}
     bitflags::Bool
     members::Vector{Int}
     variants::Vector{Pair{Symbol, T}}
 end
 
-function constantgroups(properties, types, values)
+function constantgroups(properties::AbstractVector{ConstantProperty})
     candidates = Dict{String, Vector{Int}}()
     for (i, property) in enumerate(properties)
-        parts = split(string(first(property)), '_')
+        parts = split(string(property.name), '_')
         for n in 1:length(parts)-1
             prefix = join(parts[1:n], "_")
             push!(get!(candidates, prefix, Int[]), i)
@@ -384,16 +394,16 @@ function constantgroups(properties, types, values)
     for prefix in prefixes
         members = filter(i -> i ∉ assigned, candidates[prefix])
         length(members) >= 2 || continue
-        T = types[first(members)]
-        isgroupbasetype(T) || continue
-        all(i -> types[i] === T, members) || continue
+        T = properties[first(members)].basetype
+        isnothing(T) && continue
+        all(i -> properties[i].basetype === T, members) || continue
 
-        all(i -> values[i] isa Integer && typemin(T) <= values[i] <= typemax(T), members) || continue
-        variants = Pair{Symbol, T}[Symbol(chopprefix(string(first(properties[i])), "$(prefix)_")) => convert(T, values[i]) for i in members]
+        all(i -> properties[i].rosvalue isa Integer && typemin(T) <= properties[i].rosvalue <= typemax(T), members) || continue
+        variants = Pair{Symbol, T}[Symbol(chopprefix(string(properties[i].name), "$(prefix)_")) => convert(T, properties[i].rosvalue) for i in members]
         allunique(first.(variants)) || continue
 
         bitflags = isbitflaggroup(last.(variants))
-        push!(groups, ConstantGroup(Symbol(prefix), bitflags, members, variants))
+        push!(groups, ConstantGroup(Symbol(prefix), properties[first(members)].basetypeexpr, bitflags, members, variants))
         union!(assigned, members)
     end
     return groups
@@ -475,8 +485,8 @@ function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where 
     end
 end
 
-# Return the definition of `group`, which the type `typename` uses, and the `groupmessage` method, which uses `typename`, or `nothing` if an earlier import defined the group. `basetype` is the expression of the base type of `group` as written in the import, resolved in the caller module.
-function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup, basetype::Union{Symbol, Expr, GlobalRef, QuoteNode})
+# Return the definition of `group`, which the type `typename` uses, and the `groupmessage` method, which uses `typename`, or `nothing` if an earlier import defined the group.
+function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup)
     prefix = group.prefix
     kind = group.bitflags ? "BitFlags flag" : "EnumX enum"
     prefix in s.bindings &&
@@ -504,7 +514,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
     end
     definition = Expr(:macrocall, group.bitflags ? bitflagx_macro() : enumx_macro(), source,
         Expr(:(=), :T, type_name),
-        Expr(:(::), prefix, basetype),
+        Expr(:(::), prefix, group.basetypeexpr),
         entries)
     message_definition = Expr(:(=),
         Expr(:call, Expr(:., :ROSMessages, QuoteNode(:groupmessage)), Expr(:(::), Expr(:curly, :Type, grouptype(group)))),
@@ -539,32 +549,33 @@ ERROR: ArgumentError: none:1: The qualifier of `Other.Alpha` needs to be the imp
 ```
 """
 function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants)
-    properties = Pair{Symbol, Any}[k.name => literal(k.value, k.type) for k in def.constants]
-    property_types = Any[k.type for k in def.constants]
-    property_typeexprs = Any[typeexpr(k.type) for k in def.constants]
-    property_values = Any[k.value for k in def.constants]
+    # The property of the constant `k` with the name `name`, converted to `type` unless that is `nothing`.
+    function property(k::Constant, name::Symbol = k.name, type = nothing)
+        value = literal(k.value, k.type)
+        basetype = groupbasetype(s.caller, type, k.type)
+        return ConstantProperty(name, isnothing(type) ? value : :($type($value)), k.value, basetype,
+            isnothing(basetype) ? nothing : something(type, typeexpr(k.type)))
+    end
+    properties = ConstantProperty[property(k) for k in def.constants]
     code = Any[]
     for (k, o) in constants
-        value = isnothing(o.type) ? literal(k.value, k.type) : :($(o.type)($(literal(k.value, k.type))))
+        p = property(k, o.juliafield, o.type)
         if o.target isa Symbol
             push!(s.bindings, o.target)
-            push!(code, :(global const $(o.target) = $value))
+            push!(code, :(global const $(o.target) = $(p.value)))
         else
             isnothing(o.target) || o.target.args[1] === typename ||
                 throw(override_error(o.source, "The qualifier of `$(o.target)` needs to be the imported type `$typename`."))
-            i = findfirst(p -> first(p) === k.name, properties)
-            properties[i] = o.juliafield => value
-            property_types[i] = groupbasetype(s.caller, o.type, k.type)
-            isnothing(o.type) || (property_typeexprs[i] = o.type)
+            properties[findfirst(c -> c.name === k.name, def.constants)] = p
         end
     end
-    names = first.(properties)
+    names = [p.name for p in properties]
     allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
-    groups = constantgroups(properties, property_types, property_values)
+    groups = constantgroups(properties)
     definitions = Any[]
     grouped = Set{Int}()
     for group in groups
-        groupdefinition = groupcode(s, typename, def, group, property_typeexprs[first(group.members)])
+        groupdefinition = groupcode(s, typename, def, group)
         if !isnothing(groupdefinition)
             definition, message_definition = groupdefinition
             push!(definitions, definition)
@@ -572,9 +583,9 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
         end
         union!(grouped, group.members)
     end
-    properties = [property for (i, property) in enumerate(properties) if !(i in grouped)]
-    if !isempty(properties)
-        checks = [:(s === $(QuoteNode(n)) && return $v) for (n, v) in properties]
+    remaining = [p for (i, p) in enumerate(properties) if !(i in grouped)]
+    if !isempty(remaining)
+        checks = [:(s === $(QuoteNode(p.name)) && return $(p.value)) for p in remaining]
         pushfirst!(code, Expr(:function, :(Base.getproperty(T::Type{<:$typename}, s::Symbol)), Expr(:block, checks..., :(return getfield(T, s)))))
     end
     return (; definitions, code, groups)
