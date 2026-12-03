@@ -382,6 +382,16 @@ end
 
 firstword(name::Symbol) = first(split(String(name), '_'))
 
+# Whether two constant names have different prefixes, like `SPHERE_RADIUS` and `CYLINDER_HEIGHT`, so that the second starts a new group even with an equal value.
+differentprefixes(a::Symbol, b::Symbol) = contains(String(a), '_') && contains(String(b), '_') && firstword(a) != firstword(b)
+
+# Whether `name` with the value of the last of the constant `names` continues their block as an alias. It does unless both names have prefixes and these differ, where a block with a common prefix, like `POWER_STATE` of `POWER_STATE_OFF` and `POWER_STATE_ON`, needs that prefix, so `POWER_HEALTH_OK` starts a new block.
+function continuesalias(names::AbstractVector{Symbol}, name::Symbol)
+    prefix = length(names) >= 2 ? commonprefix(names) : nothing
+    isnothing(prefix) && return !differentprefixes(last(names), name)
+    return !contains(String(name), '_') || startswith(String(name), prefix * "_")
+end
+
 # The longest run of leading words, separated by `_`, that all `names` share and that leaves each a suffix, or `nothing`.
 function commonprefix(names::AbstractVector{Symbol})
     words = [split(String(name), '_') for name in names]
@@ -397,16 +407,19 @@ end
 
 Return the enum and bit flag groups of the constant `properties` of `def`.
 
-The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias only if the name starts with the same word, so `STATE_ALIAS=1` after `STATE_FIRST=1` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the field holding their values (see `linkedfield`), like `LEVEL` for `OK` and `WARN` before `byte level`.
+The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias unless both names have different prefixes, so `MODIFY=0` after `ADD=0` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group, and so does `POWER_HEALTH_OK=1` after `POWER_STATE_OFF=0` and `POWER_STATE_ON=1`, which share the longer prefix `POWER_STATE`. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the field holding their values (see `linkedfield`), like `LEVEL` for `OK` and `WARN` before `byte level`.
 """
 function constantgroups(def::Definition, properties::AbstractVector{ConstantProperty})
     usable(p) = !isnothing(p.basetype) && p.rosvalue isa Integer && typemin(p.basetype) <= p.rosvalue <= typemax(p.basetype)
-    continues(q, p) = q.basetype === p.basetype && !any(f -> q.line < f.line < p.line, def.fields) &&
-        (p.rosvalue > q.rosvalue || p.rosvalue == q.rosvalue && firstword(p.name) == firstword(q.name))
+    function continues(block, p)
+        q = properties[last(block)]
+        return q.basetype === p.basetype && !any(f -> q.line < f.line < p.line, def.fields) &&
+            (p.rosvalue > q.rosvalue || p.rosvalue == q.rosvalue && continuesalias([properties[i].name for i in block], p.name))
+    end
     blocks = Vector{Int}[]
     for (i, p) in enumerate(properties)
         usable(p) || continue
-        if !isempty(blocks) && last(last(blocks)) == i - 1 && continues(properties[i-1], p)
+        if !isempty(blocks) && last(last(blocks)) == i - 1 && continues(last(blocks), p)
             push!(last(blocks), i)
         else
             push!(blocks, [i])

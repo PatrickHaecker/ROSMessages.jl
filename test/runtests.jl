@@ -626,9 +626,14 @@ end
         int32 type
         """))
     @test isempty(blockgroups("uint8 MODE_A=1\nuint8 mode\nuint8 MODE_B=2\nstring name"))
-    # An equal value continues a block only as an alias starting with the same word.
+    # An equal value continues a block as an alias unless both names have different prefixes.
     @test blockgroups("uint8 SPHERE_RADIUS=0\nuint8 CYLINDER_HEIGHT=0\nuint8 CYLINDER_RADIUS=1") == Dict(:CYLINDER => ([:HEIGHT, :RADIUS], nothing))
     @test blockgroups("uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1") == Dict(:STATE => ([:FIRST, :ALIAS], nothing))
+    @test blockgroups("int32 ADD=0\nint32 MODIFY=0\nint32 DELETE=2\nint32 id\nint32 action  # Either ADD or DELETE.") ==
+        Dict(:ACTION => ([:ADD, :MODIFY, :DELETE], :action))
+    # The prefix of a block is the common prefix of its constants so far, which an alias needs to extend.
+    @test blockgroups("uint8 POWER_STATE_OFF=0\nuint8 POWER_STATE_ON=1\nuint8 POWER_HEALTH_OK=1\nuint8 POWER_HEALTH_BAD=2\nuint8 power_state\nuint8 power_health") ==
+        Dict(:POWER_STATE => ([:OFF, :ON], :power_state), :POWER_HEALTH => ([:OK, :BAD], :power_health))
     # The first all-uppercase word of a field comment names a constant of the group, if the field has the type of the group.
     @test blockgroups("""
         int32 CIRCLE=0
