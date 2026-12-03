@@ -51,11 +51,11 @@ A service defines the two types `TypeName_Request` and `TypeName_Response`:
 Overrides, type parameters and supertypes are not supported for services, yet.
 
 ### Constants
-Integer constants sharing the longest underscore-delimited prefix and the same type are grouped into an EnumX module named by that prefix, with the suffixes as enum members. For example, importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Constants that do not form a group remain type properties. Duplicate values are represented as EnumX aliases. An existing binding with the group name causes an import error.
+Integer constants of the same type that follow each other in the `.msg` file with increasing values form a group. It becomes an EnumX module named by the members' common underscore-delimited prefix, with the suffixes as enum members, so importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Without a common prefix, a group needs a field holding its values and is named after it, with the whole constant names as members, like `LEVEL.OK` in `diagnostic_msgs/DiagnosticStatus`. A field holds their values if it has their type and directly precedes or follows them. A field or a decreasing value between constants starts a new group, while an equal value is an EnumX alias only if both names start with the same word. Constants that do not form a group remain type properties. A group name that is already bound in the importing module causes an import error.
 
 A group of unsigned, distinct, non-consecutive values, each zero or a power of two, is a bit mask instead. It becomes a [BitFlags.jl](https://github.com/jmert/BitFlags.jl) module, whose members combine with `|`, e.g. `SERVICE.GPS | SERVICE.GALILEO` for `sensor_msgs/NavSatStatus`. Consecutive values like `0, 1, 2` fit both readings and are created as an enum.
 
-A field holding the values of a group has the type of the group: `status::STATUS.T` and `service::SERVICE.T` in `sensor_msgs/NavSatStatus`, and `position_covariance_type::COVARIANCE_TYPE.T` in `sensor_msgs/NavSatFix`. A group fits a field if the field name contains the group prefix, ignoring case, and the field holds integers of the group's type, alone or in an array or sequence. Of several groups fitting a field, the longest prefix wins, and of several fields fitting a group, the field closest to the group's constants in the `.msg` file wins. The default of such a field is the member with the ROS default value, or the ROS default value as bits of the group type if no member has it. A field type override replaces the group type, see [Field Type Override](#field-type-override).
+A field holding the values of a group has the type of the group, like `status::STATUS.T` in `sensor_msgs/NavSatStatus`. That is the field whose name contains the group name, ignoring case, and that holds integers of the group's type, alone or in an array or sequence, choosing the longest group name and the field closest to the constants. Otherwise it is the field holding the group's values as described above. Its default is the member with the ROS default value, or the bits of that value if no member has it. A field type override replaces the group type, see [Field Type Override](#field-type-override).
 
 ### Mutability of Message Types
 Types used as a message currently need to be `mutable`. However, to match the ROS memory layout, types used within a message need to be `immutable`. To use the same ROS type both as a message and as part of another message, you need to import it twice with different mutability and rename one of both during import as described above.
@@ -102,7 +102,7 @@ end
 
 Without a default value override, the default of a field with an overridden type is `NewTypeX()`. For a numeric ROS field, a `Real` type gets the ROS default converted, e.g. `UInt16(0x0000)`, and another primitive type of the same size, like an enum or bit flag type, gets its bits.
 
-A field type override replaces the type of the field's constant group, and the groups are defined before the type, so an override can use them as well:
+Overrides can use the types of the constant groups, which replace the group type of a field:
 
 ```julia
 @importrosmsg sensor_msgs/NavSatStatus begin
@@ -130,14 +130,14 @@ Consecutive fields can be overridden with an immutable struct of the same size m
 This basically moves the two values into an inlined substructure.
 
 #### Override Constants
-A constant override follows the field override syntax: without `as`, it only checks that the constant exists, and a type converts the value by calling the type. A qualified name renames the type property, while an unqualified name additionally defines a module constant. Enum grouping is based on the resulting property names and types:
+A constant override follows the field override syntax: without `as`, it only checks that the constant exists, and a type converts the value by calling the type. A qualified name renames the type property, while an unqualified name additionally defines a module constant. Enum grouping is based on the resulting property names and types, and a constant in a group is a member of the group instead of a property:
 
 ```julia
-@importrosmsg sensor_msgs/NavSatStatus begin
-    @override STATUS_NO_FIX                              # only checks that it exists
-    @override STATUS_FIX as NavSatStatus.FIX             # renames NavSatStatus.STATUS_FIX
-    @override SERVICE_GPS::ServiceFlag                   # NavSatStatus.SERVICE_GPS is a ServiceFlag
-    @override SERVICE_GLONASS as GLONASS::ServiceFlag    # defines the module constant GLONASS
+@importrosmsg package_name/MsgName begin
+    @override MAX_COUNT                           # only checks that it exists
+    @override MAX_SPEED as MsgName.SPEED_LIMIT    # renames MsgName.MAX_SPEED
+    @override DEFAULT_MODE::Mode                  # MsgName.DEFAULT_MODE is a Mode
+    @override DEFAULT_FLAGS as FLAGS::Flags       # defines the module constant FLAGS
 end
 ```
 

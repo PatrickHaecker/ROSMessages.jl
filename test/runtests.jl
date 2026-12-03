@@ -524,7 +524,7 @@ end
         (MsgName("rosmessages_test", "srv", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
         (MsgName("rosmessages_test", "msg", "Other"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
         (def.name, "uint16 STATE_FIRST=1\nuint16 STATE_ALIAS=1"),
-        (def.name, "uint8 STATE_FIRST=2\nuint8 STATE_ALIAS=1"),
+        (def.name, "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=2"),
         (def.name, "uint8 STATE_FIRST=1\nuint8 STATE_OTHER=1"),
         (def.name, "uint8 STATE_ALIAS=1\nuint8 STATE_FIRST=1"))
         changed = parse_definition(text, name)
@@ -581,6 +581,55 @@ end
     constants = [(k, ROSMessages.Override(:(@override $(k.name)::Base.UInt128))) for k in def.constants]
     code = ROSMessages.constantcode(:M, def, constants).definitions
     @test ROSMessages.isgroupdefinition(first(code)) && first(code).args[4] == :(FLAG::Base.UInt128)
+end
+
+@testset "Constant group blocks" begin
+    # The groups of a definition by name, with their member names and the name of the field they type.
+    function blockgroups(text)
+        def = parse_definition(text, MsgName("p", "msg", "M"))
+        groups = ROSMessages.constantcode(:M, def, NOCONSTANTS).groups
+        typed = Dict(g.prefix => def.fields[i].name for (i, g) in ROSMessages.fieldgroups(def, groups))
+        return Dict(g.prefix => (first.(g.variants), get(typed, g.prefix, nothing)) for g in groups)
+    end
+    # A block ends where a value decreases, so `RELIABILITY_BEST_EFFORT` belongs to `RELIABILITY`, while `POWER_STATUS` and `POWER_HEALTH` stay apart.
+    @test blockgroups("""
+        uint8 RELIABILITY_SYSTEM_DEFAULT = 0
+        uint8 RELIABILITY_RELIABLE = 1
+        uint8 RELIABILITY_BEST_EFFORT = 2
+        uint8 RELIABILITY_UNKNOWN = 3
+        uint8 RELIABILITY_BEST_AVAILABLE = 4
+        uint8 POWER_STATUS_OK = 0
+        uint8 POWER_STATUS_LOW = 1
+        uint8 POWER_HEALTH_GOOD = 0
+        uint8 POWER_HEALTH_BAD = 1
+        uint8 power_status
+        uint8 power_health
+        """) == Dict(
+        :RELIABILITY => ([:SYSTEM_DEFAULT, :RELIABLE, :BEST_EFFORT, :UNKNOWN, :BEST_AVAILABLE], nothing),
+        :POWER_STATUS => ([:OK, :LOW], :power_status),
+        :POWER_HEALTH => ([:GOOD, :BAD], :power_health))
+    # Without a shared prefix, the field directly after or before the constants names the group.
+    @test blockgroups("byte OK=0\nbyte WARN=1\nbyte ERROR=2\n# comment\nbyte level\nstring name") ==
+        Dict(:LEVEL => ([:OK, :WARN, :ERROR], :level))
+    @test blockgroups("uint8 status\nuint8 PENDING = 0\nuint8 ACTIVE = 1\nstring text") == Dict(:STATUS => ([:PENDING, :ACTIVE], :status))
+    # A group that no field name contains belongs to the adjacent field.
+    @test blockgroups("int8 ERROR_NONE=0\nint8 ERROR_REJECTED=1\nint8 return_code") == Dict(:ERROR => ([:NONE, :REJECTED], :return_code))
+    # No group without a shared prefix or an adjacent field of the type, and none across a field or a decreasing value.
+    @test isempty(blockgroups("""
+        int32 ARROW=0
+        int32 LINE_STRIP=4
+        int32 LINE_LIST=5
+
+        int32 ADD=0
+        int32 MODIFY=0
+        std_msgs/Header header
+        int32 id
+        int32 type
+        """))
+    @test isempty(blockgroups("uint8 MODE_A=1\nuint8 mode\nuint8 MODE_B=2\nstring name"))
+    # An equal value continues a block only as an alias starting with the same word.
+    @test blockgroups("uint8 SPHERE_RADIUS=0\nuint8 CYLINDER_HEIGHT=0\nuint8 CYLINDER_RADIUS=1") == Dict(:CYLINDER => ([:HEIGHT, :RADIUS], nothing))
+    @test blockgroups("uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1") == Dict(:STATE => ([:FIRST, :ALIAS], nothing))
 end
 
 @testset "Bit flag groups" begin
@@ -925,20 +974,20 @@ end
     enum_text = read(enum_file, String)
     @test !contains(enum_text, "#=")
     @test contains(enum_text, """
-        ROSMessages.BitFlags.@bitflagx T = T SERVICE::UInt16 begin
-            UNKNOWN = 0x0000
-            GPS = 0x0001
-            GLONASS = 0x0002
-            COMPASS = 0x0004
-            GALILEO = 0x0008
-        end
-
         ROSMessages.EnumX.@enumx T = T STATUS::Int8 begin
             UNKNOWN = -2
             NO_FIX = -1
             FIX = 0
             SBAS_FIX = 1
             GBAS_FIX = 2
+        end
+
+        ROSMessages.BitFlags.@bitflagx T = T SERVICE::UInt16 begin
+            UNKNOWN = 0x0000
+            GPS = 0x0001
+            GLONASS = 0x0002
+            COMPASS = 0x0004
+            GALILEO = 0x0008
         end
 
         ROSMessages.@kwdef! mutable struct Status

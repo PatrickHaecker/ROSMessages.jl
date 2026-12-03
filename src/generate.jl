@@ -360,53 +360,88 @@ function isbitflaggroup(values::AbstractVector{T}) where T <: Integer
     return hi - lo != length(values) - 1
 end
 
-# A constant of a message as a property of its type, with its override applied: the property name, the expression of its value, the parsed ROS value, and the base type for a constant group with the expression of that type, both `nothing` unless the constant can be part of a group.
+# A constant as a property of its message type after its override, with the parsed ROS value, the line and, if the constant can be part of a group, the base type and its expression.
 struct ConstantProperty
     name::Symbol
     value::Any
     rosvalue::Any
+    line::Int
     basetype::Union{DataType, Nothing}
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode, Nothing}
 end
 
-# An enum or bit flag group: the prefix, the expression of the base type `T` as written in the import, the indices of its constants, and their suffixes and values.
+# An enum or bit flag group: its module name, the expression of the base type `T`, the indices of its constants with their member names and values, and the field of type `T` directly before or after the constants, if any.
 struct ConstantGroup{T <: Integer}
     prefix::Symbol
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode}
     bitflags::Bool
     members::Vector{Int}
     variants::Vector{Pair{Symbol, T}}
+    field::Union{Int, Nothing}
 end
 
-function constantgroups(properties::AbstractVector{ConstantProperty})
-    candidates = Dict{String, Vector{Int}}()
-    for (i, property) in enumerate(properties)
-        parts = split(string(property.name), '_')
-        for n in 1:length(parts)-1
-            prefix = join(parts[1:n], "_")
-            push!(get!(candidates, prefix, Int[]), i)
+firstword(name::Symbol) = first(split(String(name), '_'))
+
+# The longest run of leading words, separated by `_`, that all `names` share and that leaves each a suffix, or `nothing`.
+function commonprefix(names::AbstractVector{Symbol})
+    words = [split(String(name), '_') for name in names]
+    n = 0
+    while all(w -> length(w) > n + 1 && w[n+1] == words[1][n+1], words)
+        n += 1
+    end
+    return n == 0 ? nothing : join(words[1][1:n], '_')
+end
+
+"""
+    constantgroups(def::Definition, properties)
+
+Return the enum and bit flag groups of the constant `properties` of `def`.
+
+The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias only if the name starts with the same word, so `STATE_ALIAS=1` after `STATE_FIRST=1` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the field of their type directly before or after them, like `LEVEL` for `OK` and `WARN` before `byte level`.
+"""
+function constantgroups(def::Definition, properties::AbstractVector{ConstantProperty})
+    usable(p) = !isnothing(p.basetype) && p.rosvalue isa Integer && typemin(p.basetype) <= p.rosvalue <= typemax(p.basetype)
+    continues(q, p) = q.basetype === p.basetype && !any(f -> q.line < f.line < p.line, def.fields) &&
+        (p.rosvalue > q.rosvalue || p.rosvalue == q.rosvalue && firstword(p.name) == firstword(q.name))
+    blocks = Vector{Int}[]
+    for (i, p) in enumerate(properties)
+        usable(p) || continue
+        if !isempty(blocks) && last(last(blocks)) == i - 1 && continues(properties[i-1], p)
+            push!(last(blocks), i)
+        else
+            push!(blocks, [i])
         end
     end
-
-    prefixes = sort!(collect(keys(candidates)); by = p -> (-count(==('_'), p), -length(p), p))
-    assigned = Set{Int}()
     groups = ConstantGroup[]
-    for prefix in prefixes
-        members = filter(i -> i ∉ assigned, candidates[prefix])
+    for members in blocks
         length(members) >= 2 || continue
         T = properties[first(members)].basetype
-        isnothing(T) && continue
-        all(i -> properties[i].basetype === T, members) || continue
-
-        all(i -> properties[i].rosvalue isa Integer && typemin(T) <= properties[i].rosvalue <= typemax(T), members) || continue
-        variants = Pair{Symbol, T}[Symbol(chopprefix(string(properties[i].name), "$(prefix)_")) => convert(T, properties[i].rosvalue) for i in members]
-        allunique(first.(variants)) || continue
-
-        bitflags = isbitflaggroup(last.(variants))
-        push!(groups, ConstantGroup(Symbol(prefix), properties[first(members)].basetypeexpr, bitflags, members, variants))
-        union!(assigned, members)
+        names = [properties[i].name for i in members]
+        prefix = commonprefix(names)
+        field = adjacentfield(def, properties, members)
+        isnothing(prefix) && isnothing(field) && continue
+        variants = Pair{Symbol, T}[(isnothing(prefix) ? name : Symbol(chopprefix(String(name), "$(prefix)_"))) => convert(T, properties[i].rosvalue)
+            for (i, name) in zip(members, names)]
+        groupname = isnothing(prefix) ? Symbol(uppercase(String(def.fields[field].name))) : Symbol(prefix)
+        push!(groups, ConstantGroup(groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, field))
     end
     return groups
+end
+
+# The index of the field of `def` directly after, or else before, the constant `properties` at `members`, with only comments between, if it holds values of their type.
+function adjacentfield(def::Definition, properties::AbstractVector{ConstantProperty}, members::AbstractVector{Int})
+    T = properties[first(members)].basetype
+    lo, hi = properties[first(members)].line, properties[last(members)].line
+    # ROS adds a field to a message without fields, which has no line.
+    after = findfirst(f -> f.line > hi, def.fields)
+    before = findlast(f -> 0 < f.line < lo, def.fields)
+    for i in (after, before)
+        isnothing(i) && continue
+        f = def.fields[i]
+        a, b = minmax(f.line, i == after ? hi : lo)
+        fieldeltype(f.type) === T && !any(p -> a < p.line < b, properties) && return i
+    end
+    return nothing
 end
 
 # The name of the type in the module of `group`, `T` unless a member has that name.
@@ -491,7 +526,7 @@ fieldeltype(::Type{Sequence{T}}) where T = T
 
 Return the constant group of each field of `def` that has one, by field index.
 
-A group fits a field if the field name contains the group prefix, ignoring case, and the field holds values of the group's base type, alone or in an array or sequence. Of several groups fitting a field, the longest prefix wins. Of several fields fitting a group, the field closest to the group's constants in the `.msg` file wins, so `uint8 COVARIANCE_TYPE_KNOWN = 3` directly followed by `uint8 position_covariance_type` belongs to that field rather than to a later `uint8 velocity_covariance_type`.
+A group fits a field whose name contains the group name, ignoring case, and that holds values of the group's base type, alone or in an array or sequence. Of several fitting groups, the longest name wins, and of several fitting fields, the one closest to the group's constants. A group fitting no field belongs to the field of its type directly before or after its constants if that has no group yet.
 """
 function fieldgroups(def::Definition, groups::AbstractVector{<:ConstantGroup})
     fits(g::ConstantGroup{B}, f::Field) where B = fieldeltype(f.type) === B && occursin(lowercase(String(g.prefix)), String(f.name))
@@ -505,6 +540,9 @@ function fieldgroups(def::Definition, groups::AbstractVector{<:ConstantGroup})
     for g in unique(values(candidates))
         i = argmin(i -> (distance(i, g), i), [i for (i, h) in candidates if h === g])
         result[i] = g
+    end
+    for g in groups
+        isnothing(g.field) || haskey(result, g.field) || any(h -> h === g, values(result)) || (result[g.field] = g)
     end
     return result
 end
@@ -574,7 +612,7 @@ Return the code for the constants of `def` with the overridden `constants` (pair
 Without `as` or with `as TypeName.NAME`, an override changes the property. With `as NAME`, it defines the module constant `NAME` and keeps the property.
 
 ```jldoctest
-julia> def = ROSMessages.parse_definition("uint8 A = 1\\nuint8 B = 2\\nuint8 C = 3\\nuint8 x", ROSMessages.MsgName("p", "msg", "M"));
+julia> def = ROSMessages.parse_definition("uint8 A = 1\\nuint8 B = 2\\nuint8 C = 3\\nfloat64 x", ROSMessages.MsgName("p", "msg", "M"));
 
 julia> constants = [(def.constants[i], ROSMessages.Override(o)) for (i, o) in ((1, :(@override A as M.Alpha::Flag)), (3, :(@override C as GAMMA)))];
 
@@ -597,7 +635,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     function property(k::Constant, name::Symbol = k.name, type = nothing)
         value = literal(k.value, k.type)
         basetype = groupbasetype(s.caller, type, k.type)
-        return ConstantProperty(name, isnothing(type) ? value : :($type($value)), k.value, basetype,
+        return ConstantProperty(name, isnothing(type) ? value : :($type($value)), k.value, k.line, basetype,
             isnothing(basetype) ? nothing : something(type, typeexpr(k.type)))
     end
     properties = ConstantProperty[property(k) for k in def.constants]
@@ -615,7 +653,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     end
     names = [p.name for p in properties]
     allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
-    groups = constantgroups(properties)
+    groups = constantgroups(def, properties)
     definitions = Any[]
     grouped = Set{Int}()
     for group in groups

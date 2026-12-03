@@ -11,7 +11,7 @@ $(indent(OVERRIDE_SYNTAX))
 
 Override a field or constant of a ROS message in the `begin` `end` block of [`@importrosmsg`](@ref).
 
-A constant is a property of the imported type. `as TypeName.JULIA_CONSTANT` renames that property, while `as JULIA_CONSTANT` additionally defines a module constant. `@importrosmsg` reads these lines itself, so `@override` throws an `ArgumentError` anywhere else.
+A constant outside a constant group is a property of the imported type. `as TypeName.JULIA_CONSTANT` renames that property, while `as JULIA_CONSTANT` additionally defines a module constant. `@importrosmsg` reads these lines itself, so `@override` throws an `ArgumentError` anywhere else.
 
 ```jldoctest
 julia> @importrosmsg builtin_interfaces/Time as Stamp begin
