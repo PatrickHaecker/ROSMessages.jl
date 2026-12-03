@@ -365,12 +365,11 @@ end
     @test isnan(m.NavSatFix().altitude) && m.KNOWN === 0x03
     @test UInt8(m.COVARIANCE_TYPE.KNOWN) === 0x03
     @test_throws (VERSION >= v"1.12" ? FieldError : ErrorException) m.NavSatFix.COVARIANCE_TYPE_KNOWN
-    # An unqualified name defines a module constant and keeps the property, a qualified one renames the property.
-    @test status_module.FIX === Int16(0) && status_module.Status.STATUS_FIX === Int8(0)
-    @test status_module.Status.SBAS_FIX === Int8(1) && status_module.Status.GPS === UInt32(1) && status_module.Status.STATUS_GBAS_FIX === Int16(2)
-    @test !isdefined(status_module, :SBAS_FIX) && !isdefined(status_module, :STATUS_NO_FIX) && status_module.Status.STATUS_NO_FIX === Int8(-1)
-    @test UInt16(status_module.SERVICE.GLONASS) == 0x0002
-    @test !isdefined(status_module, :STATUS)
+    # An unqualified name defines a module constant, a qualified one renames the property. Converting `STATUS_GBAS_FIX` ends the block of the other `STATUS` constants, which share no prefix after the renaming, so `status`, the only `int8` field, names their group.
+    @test status_module.FIX === Int16(0) && Int8(status_module.STATUS.STATUS_FIX) === Int8(0)
+    @test Int8(status_module.STATUS.SBAS_FIX) === Int8(1) && status_module.Status.GPS === UInt32(1) && status_module.Status.STATUS_GBAS_FIX === Int16(2)
+    @test !isdefined(status_module, :SBAS_FIX) && !isdefined(status_module, :STATUS_NO_FIX) && fieldtype(status_module.Status, :status) === status_module.STATUS.T
+    @test UInt16(status_module.SERVICE.GLONASS) == 0x0002 && status_module.Status.SERVICE_UNKNOWN === 0x0000
     @test_throws (VERSION >= v"1.12" ? FieldError : ErrorException) status_module.Status.STATUS_SBAS_FIX
     for invalid in (:(@override STATUS_FIX as NavSatStatus.FIX),        # not the Julia name of the imported type
                     :(@override STATUS_FIX as Status2.STATUS_SBAS_FIX))  # duplicate property
@@ -630,6 +629,25 @@ end
     # An equal value continues a block only as an alias starting with the same word.
     @test blockgroups("uint8 SPHERE_RADIUS=0\nuint8 CYLINDER_HEIGHT=0\nuint8 CYLINDER_RADIUS=1") == Dict(:CYLINDER => ([:HEIGHT, :RADIUS], nothing))
     @test blockgroups("uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1") == Dict(:STATE => ([:FIRST, :ALIAS], nothing))
+    # The first all-uppercase word of a field comment names a constant of the group, if the field has the type of the group.
+    @test blockgroups("""
+        int32 CIRCLE=0
+        int32 POINTS=4
+
+        int32 ADD=0
+        int32 REMOVE=1
+
+        std_msgs/Header header
+        int32 id
+        # One of the above types, e.g. CIRCLE.
+        int32 type
+        int32 action  # Either ADD or REMOVE.
+        float32 scale  # The size of a CIRCLE.
+        """) == Dict(:TYPE => ([:CIRCLE, :POINTS], :type), :ACTION => ([:ADD, :REMOVE], :action))
+    # The only field of the type of the only group of that type holds its values.
+    @test blockgroups("uint8 DEBUG=10\nuint8 INFO=20\nbuiltin_interfaces/Time stamp\nuint8 level\nstring name") ==
+        Dict(:LEVEL => ([:DEBUG, :INFO], :level))
+    @test isempty(blockgroups("uint8 OK=0\nuint8 FAIL=1\nuint8 LOW=0\nuint8 HIGH=1\nstring name\nuint8 value"))
 end
 
 @testset "Bit flag groups" begin
