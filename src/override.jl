@@ -230,7 +230,7 @@ ERROR: ArgumentError: none:1: Overrides need to follow the order of p/msg/Fix, b
 [...]
 ```
 """
-function splitoverrides(def::Definition, overrides::Vector{Override})
+function splitoverrides(def::Definition, overrides::AbstractVector{Override})
     fieldoverrides = Dict{Symbol, Override}()
     constants = Tuple{Constant, Override}[]
     previous = -1
@@ -262,45 +262,4 @@ function splitoverrides(def::Definition, overrides::Vector{Override})
         previous = line
     end
     return fieldoverrides, constants
-end
-
-"""
-    juliafields(def::Definition, fieldoverrides, reference, groups)
-
-Return the [`JuliaField`](@ref)s of `def` with `fieldoverrides` (see [`splitoverrides`](@ref)) applied.
-
-`reference(name::MsgName)` returns the expression of the Julia type of a nested message, defining it if needed. It is only called for fields whose type is not overridden. `groups` maps the index of a field to its constant group (see [`fieldgroups`](@ref)), whose type replaces the integer type of the field unless an override sets a type, so `uint8 status` becomes `status::STATUS.T`.
-
-```jldoctest
-julia> def = ROSMessages.parse_definition("float64 lat\\nfloat64 lon\\nuint8 status", ROSMessages.MsgName("p", "msg", "Fix"));
-
-julia> fieldoverrides, _ = ROSMessages.splitoverrides(def, [ROSMessages.Override(:(@override (lat, lon) as position::Position))]);
-
-julia> foreach(f -> println(f.name, "::", f.type, " = ", f.default), ROSMessages.juliafields(def, fieldoverrides, identity, Dict()))
-position::Position = Position()
-status::UInt8 = 0
-```
-"""
-function juliafields(def::Definition, fieldoverrides::Dict{Symbol, Override}, reference, groups::AbstractDict)
-    fields = JuliaField[]
-    i = 1
-    while i <= length(def.fields)
-        f = def.fields[i]
-        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line)))
-        if !isnothing(o.type)
-            type = o.type
-            default = if length(o.rosnames) == 1 && f.type <: Real
-                :(ROSMessages.overridedefault($type, $(literal(juliadefault(f.type, f.default, reference), f.type))))
-            else
-                :($type())
-            end
-        elseif haskey(groups, i)
-            type, default = groupfield(f.type, groups[i], f.default)
-        else
-            type, default = juliatype(f.type, reference), juliadefault(f.type, f.default, reference)
-        end
-        push!(fields, JuliaField(o.juliafield, type, something(o.default, default), i:i + length(o.rosnames) - 1))
-        i += length(o.rosnames)
-    end
-    return fields
 end

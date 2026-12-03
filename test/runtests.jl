@@ -76,6 +76,7 @@ definefile(joinpath(PREFIX, "share", "example_interfaces", "srv", "AddTwoInts.sr
 ENV["AMENT_PREFIX_PATH"] = join([PREFIX; INSTALLED_PREFIXES], ':')
 
 newmodule() = (m = Module(); Core.eval(m, :(using ROSMessages, StaticArrays, Unitful)); m)
+const NOCONSTANTS = Tuple{ROSMessages.Constant, Override}[]
 evalimport(m::Module, ex) = Core.eval(m, macroexpand(m, ex))
 expansionerror(m::Module, ex) = try
     macroexpand(m, ex)
@@ -510,14 +511,14 @@ end
     Core.eval(aliases, :(ROSMessages.rosname(::Type{Aliases}) = "rosmessages_test/msg/Aliases"))
     context = ROSMessages.ImportContext(aliases)
     push!(context.bindings, :Aliases)
-    code = ROSMessages.constantcode(context, :Aliases, def, [])
+    code = ROSMessages.constantcode(context, :Aliases, def, NOCONSTANTS)
     @test first(code.definitions).args[2] == LineNumberNode(10, Symbol("aliases.msg"))
     Core.eval(aliases, Expr(:toplevel, code.definitions..., code.code...))
     @latest
     @test aliases.STATE.FIRST === aliases.STATE.ALIAS
     @test ROSMessages.EnumX.symbol_map(aliases.STATE.T) == [:FIRST => UInt8(1), :ALIAS => UInt8(1)]
     @test ROSMessages.groupmessage(aliases.STATE.T) === aliases.Aliases
-    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, []).definitions)
+    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, NOCONSTANTS).definitions)
     for (name, text) in (
         (MsgName("other", "msg", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
         (MsgName("rosmessages_test", "srv", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
@@ -527,12 +528,12 @@ end
         (def.name, "uint8 STATE_FIRST=1\nuint8 STATE_OTHER=1"),
         (def.name, "uint8 STATE_ALIAS=1\nuint8 STATE_FIRST=1"))
         changed = parse_definition(text, name)
-        @test_throws ArgumentError ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, changed, [])
+        @test_throws ArgumentError ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, changed, NOCONSTANTS)
     end
 
     foreign = newmodule()
     Core.eval(foreign, :(const STATE = $(QuoteNode(aliases.STATE))))
-    @test_throws ArgumentError ROSMessages.constantcode(ROSMessages.ImportContext(foreign), :Aliases, def, [])
+    @test_throws ArgumentError ROSMessages.constantcode(ROSMessages.ImportContext(foreign), :Aliases, def, NOCONSTANTS)
 
     type_name_module = newmodule()
     type_name_def = parse_definition("uint8 STATE_T=1\nuint8 STATE_OTHER=2",
@@ -540,7 +541,7 @@ end
     Core.eval(type_name_module, :(struct TypeName end))
     Core.eval(type_name_module, :(ROSMessages.rosname(::Type{TypeName}) = "rosmessages_test/msg/TypeName"))
     type_name_code = ROSMessages.constantcode(
-        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, [])
+        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, NOCONSTANTS)
     @test sprint(ROSMessages.printcode, first(type_name_code.definitions)) == """
         ROSMessages.EnumX.@enumx T = T_ STATE::UInt8 begin
             T = 0x01
@@ -550,7 +551,7 @@ end
     @latest
     @test type_name_module.STATE.T == type_name_module.STATE.T_(1)
     @test isempty(ROSMessages.constantcode(
-        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, []).definitions)
+        ROSMessages.ImportContext(type_name_module), :TypeName, type_name_def, NOCONSTANTS).definitions)
 
     parametric = newmodule()
     evalimport(parametric, :(@importrosmsg immutable sensor_msgs/NavSatStatus as ParamStatus{T}))
@@ -563,7 +564,7 @@ end
     callsite = LineNumberNode(42, :source)
     source_context = ROSMessages.ImportContext(newmodule(), callsite)
     push!(source_context.bindings, :Aliases)
-    source_code = ROSMessages.constantcode(source_context, :Aliases, def, []).definitions
+    source_code = ROSMessages.constantcode(source_context, :Aliases, def, NOCONSTANTS).definitions
     @test first(source_code).args[2] == callsite
     @test !contains(sprint(ROSMessages.printcode, first(source_code)), "#=")
 end
@@ -598,7 +599,7 @@ end
 
     # A suffix that is no identifier becomes a member like `var"1HZ"`.
     def = ROSMessages.parse_definition("uint8 RATE_1HZ = 1\nuint8 RATE_FAST = 4", ROSMessages.MsgName("p", "msg", "M"))
-    code = ROSMessages.constantcode(:M, def, [])
+    code = ROSMessages.constantcode(:M, def, NOCONSTANTS)
     @test first(code.definitions).args[1] == ROSMessages.bitflagx_macro()
     @test contains(sprint(ROSMessages.printcode, first(code.definitions)), "var\"1HZ\" = 0x01")
     rate_module = newmodule()
@@ -623,7 +624,7 @@ end
     context = ROSMessages.ImportContext(m)
     for text in ("uint16 SERVICE_GPS=1\nuint16 SERVICE_GLONASS=4", "uint8 SERVICE_GPS=1\nuint8 SERVICE_GLONASS=4")
         err = try
-            ROSMessages.constantcode(context, :Status, parse_definition(text, name), [])
+            ROSMessages.constantcode(context, :Status, parse_definition(text, name), NOCONSTANTS)
             nothing
         catch e
             e isa ArgumentError || rethrow()
@@ -636,7 +637,7 @@ end
     type_name_def = parse_definition("uint8 FLAG_T=1\nuint8 FLAG_OTHER=4", MsgName("rosmessages_test", "msg", "FlagName"))
     Core.eval(type_name_module, :(struct FlagName end))
     Core.eval(type_name_module, :(ROSMessages.rosname(::Type{FlagName}) = "rosmessages_test/msg/FlagName"))
-    type_name_code = ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, [])
+    type_name_code = ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, NOCONSTANTS)
     @test sprint(ROSMessages.printcode, first(type_name_code.definitions)) == """
         ROSMessages.BitFlags.@bitflagx T = T_ FLAG::UInt8 begin
             T = 0x01
@@ -645,7 +646,7 @@ end
     Core.eval(type_name_module, Expr(:toplevel, type_name_code.definitions..., type_name_code.code...))
     @latest
     @test type_name_module.FLAG.T | type_name_module.FLAG.OTHER == type_name_module.FLAG.T_(5)
-    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, []).definitions)
+    @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(type_name_module), :FlagName, type_name_def, NOCONSTANTS).definitions)
 end
 
 @testset "Constant group field types" begin

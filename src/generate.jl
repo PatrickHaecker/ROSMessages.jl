@@ -422,20 +422,64 @@ end
 grouptype(group::ConstantGroup) = Expr(:., group.prefix, QuoteNode(grouptypename(group)))
 
 # The expression of `value` as a value of the type of `group`: the member with that value, or else the bits of `value`.
-function groupvalue(group::ConstantGroup{B}, value) where B
+function groupvalue(group::ConstantGroup{B}, value::Integer) where B
     i = findfirst(v -> last(v) == value, group.variants)
     isnothing(i) && return :(reinterpret($(grouptype(group)), $(literal(value, B))))
     return Expr(:., group.prefix, QuoteNode(first(group.variants[i])))
 end
 
 # Return the type and default expressions of a field of type `T` whose integers have the type of their constant `group`.
-groupfield(T::Type{<:Integer}, group::ConstantGroup, default) = grouptype(group), groupvalue(group, juliadefault(T, default, nothing))
-function groupfield(::Type{SVector{N, T}}, group::ConstantGroup, default) where {N, T}
+groupfield(T::Type{<:Integer}, group::ConstantGroup, default::Union{Integer, Nothing}) =
+    grouptype(group), groupvalue(group, juliadefault(T, default, nothing))
+function groupfield(::Type{SVector{N, T}}, group::ConstantGroup, default::Union{AbstractVector{<:Integer}, Nothing}) where {N, T}
     type = :(ROSMessages.SVector{$N, $(grouptype(group))})
     isnothing(default) && return type, :(fill($(groupvalue(group, zero(T))), $type))
     return type, :($type($((groupvalue(group, v) for v in default)...)))
 end
 groupfield(::Type{Sequence{T}}, group::ConstantGroup, _) where T = :(ROSMessages.Sequence{$(grouptype(group))}), :(ROSMessages.Sequence{$(grouptype(group))}())
+
+"""
+    juliafields(def::Definition, fieldoverrides, reference, groups)
+
+Return the [`JuliaField`](@ref)s of `def` with `fieldoverrides` (see [`splitoverrides`](@ref)) applied.
+
+`reference(name::MsgName)` returns the expression of the Julia type of a nested message, defining it if needed. It is only called for fields whose type is not overridden. `groups` maps the index of a field to its constant group (see [`fieldgroups`](@ref)), whose type replaces the integer type of the field unless an override sets a type, so `uint8 status` becomes `status::STATUS.T`.
+
+```jldoctest
+julia> def = ROSMessages.parse_definition("float64 lat\\nfloat64 lon\\nuint8 status", ROSMessages.MsgName("p", "msg", "Fix"));
+
+julia> fieldoverrides, _ = ROSMessages.splitoverrides(def, [ROSMessages.Override(:(@override (lat, lon) as position::Position))]);
+
+julia> fields = ROSMessages.juliafields(def, fieldoverrides, identity, Dict{Int, ROSMessages.ConstantGroup}());
+
+julia> foreach(f -> println(f.name, "::", f.type, " = ", f.default), fields)
+position::Position = Position()
+status::UInt8 = 0
+```
+"""
+function juliafields(def::Definition, fieldoverrides::AbstractDict{Symbol, Override}, reference, groups::AbstractDict{Int, <:ConstantGroup})
+    fields = JuliaField[]
+    i = 1
+    while i <= length(def.fields)
+        f = def.fields[i]
+        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line)))
+        if !isnothing(o.type)
+            type = o.type
+            default = if length(o.rosnames) == 1 && f.type <: Real
+                :(ROSMessages.overridedefault($type, $(literal(juliadefault(f.type, f.default, reference), f.type))))
+            else
+                :($type())
+            end
+        elseif haskey(groups, i)
+            type, default = groupfield(f.type, groups[i], f.default)
+        else
+            type, default = juliatype(f.type, reference), juliadefault(f.type, f.default, reference)
+        end
+        push!(fields, JuliaField(o.juliafield, type, something(o.default, default), i:i + length(o.rosnames) - 1))
+        i += length(o.rosnames)
+    end
+    return fields
+end
 
 # The type of the values of a field of type `T`: its elements for an array or sequence, else `T`.
 fieldeltype(T::Type) = T
@@ -449,7 +493,7 @@ Return the constant group of each field of `def` that has one, by field index.
 
 A group fits a field if the field name contains the group prefix, ignoring case, and the field holds values of the group's base type, alone or in an array or sequence. Of several groups fitting a field, the longest prefix wins. Of several fields fitting a group, the field closest to the group's constants in the `.msg` file wins, so `uint8 COVARIANCE_TYPE_KNOWN = 3` directly followed by `uint8 position_covariance_type` belongs to that field rather than to a later `uint8 velocity_covariance_type`.
 """
-function fieldgroups(def::Definition, groups)
+function fieldgroups(def::Definition, groups::AbstractVector{<:ConstantGroup})
     fits(g::ConstantGroup{B}, f::Field) where B = fieldeltype(f.type) === B && occursin(lowercase(String(g.prefix)), String(f.name))
     candidates = Dict{Int, ConstantGroup}()
     for (i, f) in enumerate(def.fields)
@@ -548,7 +592,7 @@ ERROR: ArgumentError: none:1: The qualifier of `Other.Alpha` needs to be the imp
 [...]
 ```
 """
-function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants)
+function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}})
     # The property of the constant `k` with the name `name`, converted to `type` unless that is `nothing`.
     function property(k::Constant, name::Symbol = k.name, type = nothing)
         value = literal(k.value, k.type)
@@ -591,7 +635,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     return (; definitions, code, groups)
 end
 
-function constantcode(typename::Symbol, def::Definition, constants)
+function constantcode(typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}})
     s = ImportContext(ROSMessages)
     push!(s.bindings, typename)
     return constantcode(s, typename, def, constants)
