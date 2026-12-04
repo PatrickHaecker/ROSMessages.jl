@@ -23,7 +23,7 @@ rosname(::Type{Empty}) = "std_msgs/msg/Empty"
 
 Return the type support handle of the C library for the message type `T`, which `rcl` needs to create publishers and subscriptions.
 
-```jldoctest
+```julia
 julia> @importrosmsg std_msgs/Header
 
 julia> ROSMessages.typesupport(Header) != C_NULL
@@ -37,7 +37,7 @@ function typesupport end
 
 Return the type support handle of the C library for the ROS service whose request type is `Request`.
 
-```jldoctest
+```julia
 julia> @importrosmsg example_interfaces/srv/AddTwoInts
 
 julia> ROSMessages.service_typesupport(AddTwoInts_Request) != C_NULL
@@ -51,7 +51,7 @@ function service_typesupport end
 
 Initialize the mutable message `x` with the C `init` function of its ROS type, which allocates its strings and sequences and applies the ROS defaults.
 
-```jldoctest
+```julia
 julia> @importrosmsg mutable std_msgs/String as Str
 
 julia> x = Str(); ROSMessages.init!(x); (x.data.size, x.data.capacity)
@@ -65,7 +65,7 @@ function init! end
 
 Free the memory of the mutable message `x` that C allocated, with the C `fini` function of its ROS type.
 
-```jldoctest
+```julia
 julia> @importrosmsg mutable std_msgs/String as Str
 
 julia> x = Str(); ROSMessages.init!(x); ROSMessages.fini!(x); x.data.capacity

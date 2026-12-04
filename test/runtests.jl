@@ -21,6 +21,8 @@ end
 definefile(joinpath(PREFIX, "share", "builtin_interfaces", "msg", "Time.msg"), "int32 sec\nuint32 nanosec\n")
 definefile(joinpath(PREFIX, "share", "std_msgs", "msg", "Header.msg"), "builtin_interfaces/Time stamp\nstring frame_id\n")
 definefile(joinpath(PREFIX, "share", "std_msgs", "msg", "Char.msg"), "uint8 data\n")
+definefile(joinpath(PREFIX, "share", "std_msgs", "msg", "String.msg"), "string data\n")
+definefile(joinpath(PREFIX, "share", "std_msgs", "msg", "ColorRGBA.msg"), "float32 r\nfloat32 g\nfloat32 b\nfloat32 a\n")
 definefile(joinpath(PREFIX, "share", "geometry_msgs", "msg", "Vector3.msg"), "float64 x\nfloat64 y\nfloat64 z\n")
 definefile(joinpath(PREFIX, "share", "sensor_msgs", "msg", "NavSatStatus.msg"), """
     int8 STATUS_UNKNOWN = -2
@@ -73,6 +75,7 @@ definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Mixed.msg"), ""
     """)
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "srv", "Echo.srv"), "string text\n---\nstring text\nbool ok\n")
 definefile(joinpath(PREFIX, "share", "example_interfaces", "srv", "AddTwoInts.srv"), "int64 a\nint64 b\n---\nint64 sum\n")
+definefile(joinpath(PREFIX, "share", "example_interfaces", "srv", "Trigger.srv"), "---\nbool success\nstring message\n")
 ENV["AMENT_PREFIX_PATH"] = join([PREFIX; INSTALLED_PREFIXES], ':')
 
 newmodule() = (m = Module(); Core.eval(m, :(using ROSMessages, StaticArrays, Unitful)); m)
@@ -1029,6 +1032,27 @@ end
 @testset "Doctests" begin
     DocMeta.setdocmeta!(ROSMessages, :DocTestSetup, :(using ROSMessages); recursive = true)
     doctest(ROSMessages; manual = false)
+end
+
+# The examples of the functions calling the C libraries of the installed messages, which the doctests do not run.
+@testset "C functions of installed messages" begin
+    libraries = ("libstd_msgs__rosidl_generator_c", "libstd_msgs__rosidl_typesupport_c", "libexample_interfaces__rosidl_typesupport_c")
+    if any(l -> isnothing(Base.Libc.Libdl.dlopen(l; throw_error = false)), libraries)
+        @test_skip "no installed ROS message libraries"
+    else
+        m = newmodule()
+        evalimport(m, :(@importrosmsg std_msgs/Header))
+        evalimport(m, :(@importrosmsg example_interfaces/srv/AddTwoInts))
+        evalimport(m, :(@importrosmsg mutable std_msgs/String as Str))
+        @latest
+        @test ROSMessages.typesupport(m.Header) != C_NULL
+        @test ROSMessages.service_typesupport(m.AddTwoInts_Request) != C_NULL
+        x = m.Str()
+        ROSMessages.init!(x)
+        @test (x.data.size, x.data.capacity) == (0, 1)
+        ROSMessages.fini!(x)
+        @test x.data.capacity == 0
+    end
 end
 
 # Compare the layouts computed from the definitions with the C headers of all installed messages and service parts.
