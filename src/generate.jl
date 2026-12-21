@@ -408,7 +408,7 @@ end
 
 Return the enum and bit flag groups of the constant `properties` of `def`.
 
-The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias unless both names have different prefixes, so `MODIFY=0` after `ADD=0` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group, and so does `POWER_HEALTH_OK=1` after `POWER_STATE_OFF=0` and `POWER_STATE_ON=1`, which share the longer prefix `POWER_STATE`. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the first field holding their values (see `linkedfields`), like `LEVEL` for `OK` and `WARN` before `byte level`.
+The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias unless both names have different prefixes, so `MODIFY=0` after `ADD=0` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group, and so does `POWER_HEALTH_OK=1` after `POWER_STATE_OFF=0` and `POWER_STATE_ON=1`, which share the longer prefix `POWER_STATE`. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the first field holding their values (see `linkedfields`), like `LEVEL` for `OK` and `WARN` before `byte level`. Constants whose group name would be one of their member names form no group.
 """
 function constantgroups(def::Definition, properties::AbstractVector{ConstantProperty})
     usable(p) = !isnothing(p.basetype) && p.rosvalue isa Integer && typemin(p.basetype) <= p.rosvalue <= typemax(p.basetype)
@@ -437,6 +437,8 @@ function constantgroups(def::Definition, properties::AbstractVector{ConstantProp
         variants = Pair{Symbol, T}[(isnothing(prefix) ? name : Symbol(chopprefix(String(name), "$(prefix)_"))) => convert(T, properties[i].rosvalue)
             for (i, name) in zip(members, names)]
         groupname = isnothing(prefix) ? Symbol(uppercase(String(def.fields[first(fields)].name))) : Symbol(prefix)
+        # EnumX and BitFlags cannot define a member named like its module.
+        any(v -> first(v) === groupname, variants) && continue
         push!(groups, ConstantGroup(groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, fields, explicit))
     end
     return groups

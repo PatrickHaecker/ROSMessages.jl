@@ -693,6 +693,8 @@ end
     @test sort([def.fields[i].name for i in keys(typed)]) == [:fallback, :mode]
     # A linked field takes precedence over a closer field that the group name fits.
     @test blockgroups("uint8 OLD=0\nuint8 NEW=1\nuint8 state_flags\nuint8 state # OLD or NEW") == Dict(:STATE => ([:OLD, :NEW], :state))
+    # A group name that would be one of its members forms no group.
+    @test isempty(blockgroups("uint8 STATE=0\nuint8 READY=1\nuint8 state"))
 end
 
 @testset "Bit flag groups" begin
