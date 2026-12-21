@@ -51,7 +51,7 @@ A service defines the two types `TypeName_Request` and `TypeName_Response`:
 Overrides, type parameters and supertypes are not supported for services, yet.
 
 ### Constants
-Integer constants of the same type that follow each other in the `.msg` file with increasing values form a group. It becomes an EnumX module named by the members' common underscore-delimited prefix, with the suffixes as enum members, so importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Without a common prefix, a group needs a field holding its values and is named after the first such field, with the whole constant names as members, like `LEVEL.OK` in `diagnostic_msgs/DiagnosticStatus`. A field of the constants' type holds their values if the comment directly above them starts with its name or a list of names including it, like `# fix_type codes` or `# pl_pos_valid, pl_vel_valid and pl_time_valid codes`, if it directly precedes or follows them, if the first all-uppercase word of its comment names one of them, or if it is the only field of that type while they are the only constants of that type in a row. A field or a decreasing value between constants starts a new group, while an equal value is an EnumX alias unless both names have different prefixes, the prefix of a group being the common prefix of its constants so far. Constants that do not form a group remain type properties, as do those whose group name would be one of their member names, like `STATE` for `STATE` and `READY` before `uint8 state`. A group name that is already bound in the importing module causes an import error.
+Integer constants of the same type that follow each other in the `.msg` file with increasing values form a group. It becomes an EnumX module named by the members' common underscore-delimited prefix, with the suffixes as enum members, so importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Without a common prefix, a group needs a field holding its values and is named after the first such field, with the whole constant names as members, like `LEVEL.OK` in `diagnostic_msgs/DiagnosticStatus`. A field of the constants' type holds their values if the comment directly above them starts with its name or a list of names including it, like `# fix_type codes` or `# pl_pos_valid, pl_vel_valid and pl_time_valid codes`, if it directly precedes or follows them, if the first all-uppercase word of its comment names one of them, or if it is the only field of that type while they are the only constants of that type in a row. A field or a decreasing value between constants starts a new group, while an equal value is an EnumX alias unless both names have different prefixes, the prefix of a group being the common prefix of its constants so far. Constants that do not form a group remain type properties, as do those whose group name would be one of their member names, like `STATE` for `STATE` and `READY` before `uint8 state`. A group name that is already bound in the importing module causes an import error, unless it is the same group from an earlier import of the same ROS type, which is reused, or an override renames the group, see [Override Constants](#override-constants).
 
 A group of unsigned, distinct, non-consecutive values, each zero or a power of two, is a bit mask instead. It becomes a [BitFlags.jl](https://github.com/jmert/BitFlags.jl) module, whose members combine with `|`, e.g. `SERVICE.GPS | SERVICE.GALILEO` for `sensor_msgs/NavSatStatus`. Consecutive values like `0, 1, 2` fit both readings and are created as an enum.
 
@@ -143,6 +143,15 @@ end
 
 The value of a constant cannot be overridden. Enum groups are inferred after overrides, so a renamed or converted constant may no longer belong to its original group. A group whose constants are all converted to the same primitive integer type gets it as its base type, e.g. `UInt128` for a field combining two `uint64` fields.
 
+`@override GROUP as NEW_NAME` renames the module of the group `GROUP`, so two messages with groups of the same name can be imported into one module, like the `LEVEL` groups of `diagnostic_msgs/DiagnosticStatus` and `rcl_interfaces/Log`. Several groups of the same name in one message are renamed in their order. If a constant has the name of the group, like `BOX` in `shape_msgs/SolidPrimitive`, `@override BOX.T as BOX_AXIS` targets the group by its type. The new name cannot be one of the group's members. For a nested message, rename the group in an import of that message before the import of the message containing it.
+
+```julia
+@importrosmsg diagnostic_msgs/DiagnosticStatus
+@importrosmsg rcl_interfaces/Log begin
+    @override LEVEL as LOG_LEVEL    # defines LOG_LEVEL.DEBUG and level::LOG_LEVEL.T
+end
+```
+
 #### Combined Overrides
 All the override functionalities can be combined, so the general syntax of `@importrosmsg` is the following:
 
@@ -151,6 +160,7 @@ All the override functionalities can be combined, so the general syntax of `@imp
     @override ros_field[ as julia_field][::JuliaType][ = Expr_for_default_value]
     @override (ros_field, next_ros_field, after_next_ros_field, …) as julia_field::JuliaType[ = Expr_for_default_value]
     @override ROS_CONSTANT[ as [TypeName.]JULIA_CONSTANT][::JuliaType]
+    @override CONSTANT_GROUP[.T] as JULIA_NAME
     …
 end]
 ```

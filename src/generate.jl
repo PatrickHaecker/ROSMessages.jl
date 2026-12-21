@@ -204,7 +204,7 @@ end
 """
     ImportContext(caller::Module, source = nothing)
 
-Collect the code generated for one import into `caller`, retaining its source location for nested macro calls.
+Collect the code generated for one import into `caller`, retaining its source location for nested macro calls, and the ROS types it requests, as opposed to the nested ones.
 """
 struct ImportContext
     caller::Module
@@ -213,9 +213,10 @@ struct ImportContext
     definitions::Dict{MsgName, Definition}
     defined::Vector{MsgName}
     bindings::Set{Symbol}
+    imports::Vector{MsgName}
 end
 ImportContext(caller::Module, source::Union{LineNumberNode, Nothing} = nothing) =
-    ImportContext(caller, source, Any[], Dict{MsgName, Definition}(), MsgName[], Set{Symbol}())
+    ImportContext(caller, source, Any[], Dict{MsgName, Definition}(), MsgName[], Set{Symbol}(), MsgName[])
 
 definition!(s::ImportContext, name::MsgName) = get!(() -> read_definition(name), s.definitions, name)
 
@@ -285,6 +286,7 @@ Define the Julia type described by `t` unless the caller has it already, and ret
 """
 function import_type!(s::ImportContext, t::TypeSpec)
     (; name, typename, mutable) = t
+    push!(s.imports, name)
     isdefined(s.caller, typename) || return define!(s, t)
     T = getglobal(s.caller, typename)
     isrostype(T, name) || throw(ArgumentError("`$typename` already refers to $T in $(s.caller), so $name cannot be imported under this name. Import it under another name with `as`."))
@@ -370,9 +372,10 @@ struct ConstantProperty
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode, Nothing}
 end
 
-# An enum or bit flag group: its module name, the expression of the base type `T`, the indices of its constants with their member names and values, the fields holding its values (see `linkedfields`), and whether a comment names these fields.
+# An enum or bit flag group: the name inferred for it, which overrides and field names refer to, its module name, the expression of the base type `T`, the indices of its constants with their member names and values, the fields holding its values (see `linkedfields`), and whether a comment names these fields.
 struct ConstantGroup{T <: Integer}
     prefix::Symbol
+    name::Symbol
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode}
     bitflags::Bool
     members::Vector{Int}
@@ -439,7 +442,7 @@ function constantgroups(def::Definition, properties::AbstractVector{ConstantProp
         groupname = isnothing(prefix) ? Symbol(uppercase(String(def.fields[first(fields)].name))) : Symbol(prefix)
         # EnumX and BitFlags cannot define a member named like its module.
         any(v -> first(v) === groupname, variants) && continue
-        push!(groups, ConstantGroup(groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, fields, explicit))
+        push!(groups, ConstantGroup(groupname, groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, fields, explicit))
     end
     return groups
 end
@@ -488,23 +491,27 @@ function adjacentfield(def::Definition, properties::AbstractVector{ConstantPrope
     return nothing
 end
 
-# The name of the type in the module of `group`, `T` unless a member has that name.
-function grouptypename(group::ConstantGroup)
-    name = :T
-    while any(v -> first(v) === name, group.variants)
-        name = Symbol(name, "_")
+# The name of the type in the module of `group`, `T` unless the module or a member has that name.
+grouptypename(group::ConstantGroup) = grouptypename(group.name, group.variants)
+function grouptypename(name::Symbol, variants::AbstractVector{<:Pair})
+    typename = :T
+    while typename === name || any(v -> first(v) === typename, variants)
+        typename = Symbol(typename, "_")
     end
-    return name
+    return typename
 end
 
+# The type name that selects `group` in `@override GROUP.T as NEW_NAME`, which is the name of its type before any rename.
+selectortypename(group::ConstantGroup) = grouptypename(group.prefix, group.variants)
+
 # The expression of the type of `group` in the module importing it, like `STATUS.T`.
-grouptype(group::ConstantGroup) = Expr(:., group.prefix, QuoteNode(grouptypename(group)))
+grouptype(group::ConstantGroup) = Expr(:., group.name, QuoteNode(grouptypename(group)))
 
 # The expression of `value` as a value of the type of `group`: the member with that value, or else the bits of `value`.
 function groupvalue(group::ConstantGroup{B}, value::Integer) where B
     i = findfirst(v -> last(v) == value, group.variants)
     isnothing(i) && return :(reinterpret($(grouptype(group)), $(literal(value, B))))
-    return Expr(:., group.prefix, QuoteNode(first(group.variants[i])))
+    return Expr(:., group.name, QuoteNode(first(group.variants[i])))
 end
 
 # Return the type and default expressions of a field of type `T` whose integers have the type of their constant `group`.
@@ -541,7 +548,7 @@ function juliafields(def::Definition, fieldoverrides::AbstractDict{Symbol, Overr
     i = 1
     while i <= length(def.fields)
         f = def.fields[i]
-        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line)))
+        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line), nothing))
         if !isnothing(o.type)
             type = o.type
             default = if length(o.rosnames) == 1 && f.type <: Real
@@ -618,25 +625,35 @@ end
 
 # Return the definition of `group`, which the type `typename` uses, and the `groupmessage` method, which uses `typename`, or `nothing` if an earlier import defined the group.
 function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup)
-    prefix = group.prefix
+    name = group.name
     kind = group.bitflags ? "BitFlags flag" : "EnumX enum"
-    prefix in s.bindings &&
-        throw(ArgumentError("$kind `$prefix` for $(def.name) collides with another binding in $(s.caller)."))
     type_name = grouptypename(group)
-    if isdefined(s.caller, prefix)
-        existing = getglobal(s.caller, prefix)
-        if existing isa Module && nameof(existing) === prefix && parentmodule(existing) === s.caller &&
+    # A constant of the same name would take a plain `@override GROUP as NEW_NAME`.
+    target = any(c -> c.name === group.prefix, def.constants) ? "$(group.prefix).$(selectortypename(group))" : string(group.prefix)
+    hint = if !(def.name in s.imports)
+        "$(def.name) is nested in the imported type, so rename the group with `@override $target as NEW_NAME` in an earlier " *
+            "`@importrosmsg immutable $(def.name.package)/$(def.name.name)`."
+    elseif def.name.interface == "srv"
+        "Overrides, which could rename the group, are not supported for services yet."
+    else
+        "Rename the group with `@override $target as NEW_NAME` in the override block of `@importrosmsg`."
+    end
+    collision(what) = ArgumentError("$kind `$name` for $(def.name) collides with $what in $(s.caller). $hint")
+    name in s.bindings && throw(collision("another binding"))
+    if isdefined(s.caller, name)
+        existing = getglobal(s.caller, name)
+        if existing isa Module && nameof(existing) === name && parentmodule(existing) === s.caller &&
                 isdefined(existing, type_name)
             existing_type = getfield(existing, type_name)
             if existing_type isa DataType && parentmodule(existing_type) === existing && isgrouptype(existing_type, group, def.name)
-                push!(s.bindings, prefix)
+                push!(s.bindings, name)
                 return nothing
             end
         end
-        throw(ArgumentError("$kind `$prefix` for $(def.name) collides with an existing binding in $(s.caller)."))
+        throw(collision("an existing binding"))
     end
-    push!(s.bindings, prefix)
-    entries = Expr(:block, (Expr(:(=), name, value) for (name, value) in group.variants)...)
+    push!(s.bindings, name)
+    entries = Expr(:block, (Expr(:(=), member, value) for (member, value) in group.variants)...)
     source = if isnothing(s.source)
         constant = def.constants[first(group.members)]
         LineNumberNode(constant.line, Symbol(def.file))
@@ -645,7 +662,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
     end
     definition = Expr(:macrocall, group.bitflags ? bitflagx_macro() : enumx_macro(), source,
         Expr(:(=), :T, type_name),
-        Expr(:(::), prefix, group.basetypeexpr),
+        Expr(:(::), name, group.basetypeexpr),
         entries)
     message_definition = Expr(:(=),
         Expr(:call, Expr(:., :ROSMessages, QuoteNode(:groupmessage)), Expr(:(::), Expr(:curly, :Type, grouptype(group)))),
@@ -653,10 +670,36 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
     return definition, message_definition
 end
 
-"""
-    constantcode(typename::Symbol, def::Definition, constants)
+# Rename the `groups` of `def` with the `groupoverrides`, each of which renames the first group of its name, and of its type name if given, that no earlier override renamed.
+function renamegroups!(groups::AbstractVector{<:ConstantGroup}, def::Definition, groupoverrides::AbstractVector{Override})
+    renamed = Set{Int}()
+    for o in groupoverrides
+        name = only(o.rosnames)
+        matches(g) = g.prefix === name && (isnothing(o.grouptype) || selectortypename(g) === o.grouptype)
+        i = findfirst(j -> !(j in renamed) && matches(groups[j]), eachindex(groups))
+        if isnothing(i)
+            types = unique("`$name.$(selectortypename(g))`" for g in groups if g.prefix === name)
+            throw(override_error(o.source, if isempty(types)
+                "`$name` is neither a field, a constant nor a constant group of $(def.name)."
+            elseif isnothing(o.grouptype)
+                "Each constant group `$name` of $(def.name) is already renamed by an earlier override."
+            else
+                "No constant group `$name` of $(def.name) that is not renamed yet has the type `$name.$(o.grouptype)`, only $(join(types, ", ", " and "))."
+            end))
+        end
+        push!(renamed, i)
+        g = groups[i]
+        any(v -> first(v) === o.target, g.variants) &&
+            throw(override_error(o.source, "The constant group `$name` cannot be named `$(o.target)`, as one of its members has that name."))
+        groups[i] = ConstantGroup(g.prefix, o.target, g.basetypeexpr, g.bitflags, g.members, g.variants, g.fields, g.explicit)
+    end
+    return groups
+end
 
-Return the code for the constants of `def` with the overridden `constants` (pairs of [`Constant`](@ref) and [`Override`](@ref)) applied: the `definitions` of the enum and bit flag groups, which precede the type `typename`, the `code` defining the remaining constants as properties of `typename` and the module constants, which follows the type, and the `groups`.
+"""
+    constantcode(typename::Symbol, def::Definition, constants; groupoverrides)
+
+Return the code for the constants of `def` with the overridden `constants` (pairs of [`Constant`](@ref) and [`Override`](@ref)) and the renames of constant groups in `groupoverrides` applied: the `definitions` of the enum and bit flag groups, which precede the type `typename`, the `code` defining the remaining constants as properties of `typename` and the module constants, which follows the type, and the `groups`.
 
 Without `as` or with `as TypeName.NAME`, an override changes the property. With `as NAME`, it defines the module constant `NAME` and keeps the property.
 
@@ -679,7 +722,8 @@ ERROR: ArgumentError: none:1: The qualifier of `Other.Alpha` needs to be the imp
 [...]
 ```
 """
-function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}})
+function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}};
+                      groupoverrides::AbstractVector{Override} = Override[])
     # The property of the constant `k` with the name `name`, converted to `type` unless that is `nothing`.
     function property(k::Constant, name::Symbol = k.name, type = nothing)
         value = literal(k.value, k.type)
@@ -702,7 +746,7 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     end
     names = [p.name for p in properties]
     allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
-    groups = constantgroups(def, properties)
+    groups = renamegroups!(constantgroups(def, properties), def, groupoverrides)
     definitions = Any[]
     grouped = Set{Int}()
     for group in groups
@@ -722,10 +766,12 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     return (; definitions, code, groups)
 end
 
-function constantcode(typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}})
+function constantcode(typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}};
+                      groupoverrides::AbstractVector{Override} = Override[])
     s = ImportContext(ROSMessages)
     push!(s.bindings, typename)
-    return constantcode(s, typename, def, constants)
+    push!(s.imports, def.name)
+    return constantcode(s, typename, def, constants; groupoverrides)
 end
 
 """
@@ -802,8 +848,8 @@ Defining the struct references its nested types, which `s` defines first if need
 function typecode(s::ImportContext, t::TypeSpec)
     (; name, typename, mutable, params, supertype) = t
     def = definition!(s, name)
-    fieldoverrides, constantoverrides = splitoverrides(def, t.overrides)
-    constants = constantcode(s, typename, def, constantoverrides)
+    fieldoverrides, constantoverrides, groupoverrides = splitoverrides(def, t.overrides)
+    constants = constantcode(s, typename, def, constantoverrides; groupoverrides)
     fields = juliafields(def, fieldoverrides, n -> reference!(s, n), fieldgroups(def, constants.groups))
     layout = clayout(def, n -> definition!(s, n))
     T = isempty(params) ? typename : Expr(:curly, typename, params...)

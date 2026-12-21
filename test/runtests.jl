@@ -59,6 +59,10 @@ definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Tail.msg"), "ui
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "StringPair.msg"), "string[2] pair\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Labeled.msg"), "string label\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Labels.msg"), "Labeled[] all\nLabeled one\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Both.msg"), "uint16 STATUS=7\nuint8 STATUS_A=0\nuint8 STATUS_B=1\nuint8 status\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "srv", "Modes.srv"), "uint8 MODE_A=0\nuint8 MODE_B=1\nuint8 mode\n---\nuint8 MODE_X=0\nuint8 MODE_Y=1\nuint8 mode\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Temps.msg"), "uint8 T_LOW=0\nuint8 T_HIGH=1\nuint8 t\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "TwoModes.msg"), "uint8 MODE_A=0\nuint8 MODE_B=1\nuint8 first\nuint8 MODE_T=0\nuint8 MODE_U=1\nuint8 second\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Mixed.msg"), """
     # A comment line
     uint8 KIND_A = 1
@@ -153,7 +157,9 @@ end
     @test :(@override CONSTANT as Msg.ALIAS::Flag) |> o == ([:CONSTANT], :ALIAS, :Flag, nothing)
     # The target tells a module constant (a name) from a renamed property (a qualified name) and from no rename (`nothing`).
     @test [Override(ex).target for ex in (:(@override C), :(@override C as D), :(@override C as Msg.D::T))] == [nothing, :D, :(Msg.D)]
-    for invalid in (:(@override a b), :(@override (a,) as b), :(@override a as b.c.d), :(@override a as (b, c)), :(@override f(a)), :(@other a), :(a = 1))
+    @test Override(:(@override G.T as H)).grouptype === :T && Override(:(@override G as H)).grouptype === nothing
+    for invalid in (:(@override a b), :(@override (a,) as b), :(@override a as b.c.d), :(@override a as (b, c)), :(@override f(a)), :(@other a), :(a = 1),
+                    :(@override G.T as H::X), :(@override G.T as M.H))
         @test_throws ArgumentError Override(invalid)
     end
     @test_throws ArgumentError macroexpand(@__MODULE__, :(@override a))
@@ -504,8 +510,56 @@ end
 
     collision = newmodule()
     Core.eval(collision, :(const STATUS = :already_defined))
-    @test_throws ArgumentError evalimport(collision, :(@importrosmsg sensor_msgs/NavSatStatus))
+    @test contains(expansionerror(collision, :(@importrosmsg sensor_msgs/NavSatStatus)).msg, "`@override STATUS as NEW_NAME`")
     @test_throws ArgumentError evalimport(newmodule(), :(@importrosmsg sensor_msgs/NavSatStatus as STATUS))
+    # A renamed group types its field like before, and an unknown group name throws.
+    evalimport(collision, :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS as FIX_STATUS
+    end))
+    @latest
+    @test fieldtype(collision.NavSatStatus, :status) === collision.FIX_STATUS.T && Int8(collision.FIX_STATUS.NO_FIX) == -1
+    @test contains(expansionerror(newmodule(), :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATE as OTHER
+    end)).msg, "`STATE` is neither a field, a constant nor a constant group")
+    # The new name cannot be a member, but the type of the group avoids the name of the group.
+    @test contains(expansionerror(newmodule(), :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS as FIX
+    end)).msg, "cannot be named `FIX`")
+    @test contains(expansionerror(newmodule(), :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS as FIRST_STATUS
+        @override STATUS as SECOND_STATUS
+    end)).msg, "already renamed by an earlier override")
+    named_t = newmodule()
+    evalimport(named_t, :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS as T
+    end))
+    temps = newmodule()
+    evalimport(temps, :(@importrosmsg rosmessages_test/Temps))
+    @latest
+    @test fieldtype(named_t.NavSatStatus, :status) === named_t.T.T_ && fieldtype(temps.Temps, :t) === temps.T.T_
+    # A type name in the rename selects among groups of the same name.
+    two_modes = newmodule()
+    evalimport(two_modes, :(@importrosmsg rosmessages_test/TwoModes begin
+        @override MODE.T_ as SECOND_MODE
+    end))
+    @latest
+    @test fieldtype(two_modes.TwoModes, :first) === two_modes.MODE.T && fieldtype(two_modes.TwoModes, :second) === two_modes.SECOND_MODE.T_
+    @test contains(expansionerror(newmodule(), :(@importrosmsg rosmessages_test/TwoModes begin
+        @override MODE.X as OTHER
+    end)).msg, "only `MODE.T` and `MODE.T_`")
+    # With a constant of the same name, the type of the group targets it.
+    both = newmodule()
+    Core.eval(both, :(const STATUS = :already_defined))
+    @test contains(expansionerror(both, :(@importrosmsg rosmessages_test/Both)).msg, "`@override STATUS.T as NEW_NAME`")
+    evalimport(both, :(@importrosmsg rosmessages_test/Both begin
+        @override STATUS.T as BOTH_STATUS
+    end))
+    @latest
+    @test fieldtype(both.Both, :status) === both.BOTH_STATUS.T && both.Both.STATUS === 0x0007
+    # A group of a nested message is renamed by importing that message first.
+    @test contains(expansionerror(both, :(@importrosmsg sensor_msgs/NavSatFix)).msg, "sensor_msgs/msg/NavSatStatus is nested in the imported type")
+    # Services cannot rename a group yet.
+    @test contains(expansionerror(newmodule(), :(@importrosmsg rosmessages_test/srv/Modes)).msg, "not supported for services")
 
     aliases = newmodule()
     def = parse_definition("uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1", MsgName("rosmessages_test", "msg", "Aliases"), "aliases.msg", 10)
