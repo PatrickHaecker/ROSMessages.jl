@@ -165,12 +165,13 @@ struct Field
     comment::String
 end
 
-"A constant of a ROS message with its parsed value."
+"A constant of a ROS message with its parsed value and the comment lines directly above it."
 struct Constant
     type::Type
     name::Symbol
     value::Any
     line::Int
+    comment::String
 end
 
 """
@@ -222,7 +223,7 @@ function parse_definition(text::AbstractString, name::MsgName, file::AbstractStr
             throw(ArgumentError("$file:$n: $(e.msg)"))
         end
         push!(members, member)
-        # Comment lines directly above a field belong to it.
+        # Comment lines directly above a field or constant belong to it.
         startswith(strip(line), '#') ? push!(above, lstrip(strip(line), '#')) : empty!(above)
     end
     fields = Field[m for m in members if m isa Field]
@@ -231,7 +232,7 @@ function parse_definition(text::AbstractString, name::MsgName, file::AbstractStr
     return Definition(name, fields, Constant[m for m in members if m isa Constant], file)
 end
 
-# Return the field or constant defined by `line`, or `nothing` for an empty line or a comment. A field gets the comment lines `above` it and the comment on its line.
+# Return the field or constant defined by `line`, or `nothing` for an empty line or a comment. A field or constant gets the comment lines `above` it, and a field also the comment on its line.
 function parse_line(line::AbstractString, n::Int, package::AbstractString, above::AbstractVector{<:AbstractString})
     # The reference parser cuts each line at its first `#`, so a string value cannot contain `#` either.
     content, comment... = split(replace(line, '\t' => ' '), '#'; limit = 2)
@@ -246,7 +247,7 @@ function parse_line(line::AbstractString, n::Int, package::AbstractString, above
         name, value = strip.(split(rest, '='; limit = 2))
         checkname(r"^[A-Z]([A-Z0-9_]?[A-Z0-9]+)*$", name, "constant", "#naming-of-constants")
         T <: Union{Real, ROSString, ROSU16String} || throw(ArgumentError("constant `$name` needs a primitive type, see $SPECIFICATION#constants"))
-        return Constant(T, Symbol(name), parse_value(T, value), n)
+        return Constant(T, Symbol(name), parse_value(T, value), n, join(above, '\n'))
     end
     name, default = match(r"^(\S+) *(.*)$", rest)
     checkname(r"^(?!.*__)(?!.*_$)[a-z][a-z0-9_]*$", name, "field", "#naming-of-fields")

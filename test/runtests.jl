@@ -656,6 +656,43 @@ end
     @test blockgroups("uint8 DEBUG=10\nuint8 INFO=20\nbuiltin_interfaces/Time stamp\nuint8 level\nstring name") ==
         Dict(:LEVEL => ([:DEBUG, :INFO], :level))
     @test isempty(blockgroups("uint8 OK=0\nuint8 FAIL=1\nuint8 LOW=0\nuint8 HIGH=1\nstring name\nuint8 value"))
+    # The first word of the comment directly above a block names its field, if the field has the type of the group.
+    @test blockgroups("""
+        # fix_type codes
+        uint8 NO_FIX=0
+        uint8 FIX_2D=2
+        uint8 TIME_FIX=5
+
+        # carr_soln codes
+        uint8 NO_RTK=0
+        uint8 RTK_FIX=2
+
+        std_msgs/Header header
+        uint8 fix_type
+        uint8 carr_soln
+        """) == Dict(:FIX_TYPE => ([:NO_FIX, :FIX_2D, :TIME_FIX], :fix_type), :CARR_SOLN => ([:NO_RTK, :RTK_FIX], :carr_soln))
+    @test isempty(blockgroups("# name codes\nuint8 OK=0\nuint8 FAIL=1\nstring name\nuint8 a\nuint8 b"))
+    # A listed field of another type does not hide the others.
+    @test blockgroups("# text, mode codes\nuint8 OK=0\nuint8 FAIL=1\nstring text\nuint8 mode\nuint8 other") == Dict(:MODE => ([:OK, :FAIL], :mode))
+    # A comment listing several fields links the block to all of them.
+    def = parse_definition("""
+        # pl_pos_valid, pl_vel_valid and pl_time_valid codes
+        uint8 PL_INVALID=0
+        uint8 PL_VALID=1
+        float64 tow
+        uint8 pl_pos_valid
+        uint8 pl_vel_valid
+        uint8 pl_time_valid
+        uint8 other
+        """, MsgName("p", "msg", "M"))
+    typed = ROSMessages.fieldgroups(def, ROSMessages.constantcode(:M, def, NOCONSTANTS).groups)
+    @test sort([def.fields[i].name for i in keys(typed)]) == [:pl_pos_valid, :pl_time_valid, :pl_vel_valid]
+    # Every field whose comment names a constant of the group holds its values.
+    def = parse_definition("uint8 MODE_UP=0\nuint8 MODE_DOWN=1\nfloat64 x\nuint8 mode # MODE_UP\nuint8 fallback # MODE_DOWN", MsgName("p", "msg", "M"))
+    typed = ROSMessages.fieldgroups(def, ROSMessages.constantcode(:M, def, NOCONSTANTS).groups)
+    @test sort([def.fields[i].name for i in keys(typed)]) == [:fallback, :mode]
+    # A linked field takes precedence over a closer field that the group name fits.
+    @test blockgroups("uint8 OLD=0\nuint8 NEW=1\nuint8 state_flags\nuint8 state # OLD or NEW") == Dict(:STATE => ([:OLD, :NEW], :state))
 end
 
 @testset "Bit flag groups" begin

@@ -370,14 +370,15 @@ struct ConstantProperty
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode, Nothing}
 end
 
-# An enum or bit flag group: its module name, the expression of the base type `T`, the indices of its constants with their member names and values, and the field holding its values, if any (see `linkedfield`).
+# An enum or bit flag group: its module name, the expression of the base type `T`, the indices of its constants with their member names and values, the fields holding its values (see `linkedfields`), and whether a comment names these fields.
 struct ConstantGroup{T <: Integer}
     prefix::Symbol
     basetypeexpr::Union{Symbol, Expr, GlobalRef, QuoteNode}
     bitflags::Bool
     members::Vector{Int}
     variants::Vector{Pair{Symbol, T}}
-    field::Union{Int, Nothing}
+    fields::Vector{Int}
+    explicit::Bool
 end
 
 firstword(name::Symbol) = first(split(String(name), '_'))
@@ -407,7 +408,7 @@ end
 
 Return the enum and bit flag groups of the constant `properties` of `def`.
 
-The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias unless both names have different prefixes, so `MODIFY=0` after `ADD=0` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group, and so does `POWER_HEALTH_OK=1` after `POWER_STATE_OFF=0` and `POWER_STATE_ON=1`, which share the longer prefix `POWER_STATE`. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the field holding their values (see `linkedfield`), like `LEVEL` for `OK` and `WARN` before `byte level`.
+The constants of a group follow each other in the `.msg` file without a field between them, have the same integer type and increasing values. An equal value continues the group as an alias unless both names have different prefixes, so `MODIFY=0` after `ADD=0` is an alias, but `CYLINDER_HEIGHT=0` after `SPHERE_RADIUS=0` starts a new group, and so does `POWER_HEALTH_OK=1` after `POWER_STATE_OFF=0` and `POWER_STATE_ON=1`, which share the longer prefix `POWER_STATE`. At least two such constants form a group named by their common prefix, like `STATUS` for `STATUS_FIX` and `STATUS_NO_FIX`, or else, in capitals, by the first field holding their values (see `linkedfields`), like `LEVEL` for `OK` and `WARN` before `byte level`.
 """
 function constantgroups(def::Definition, properties::AbstractVector{ConstantProperty})
     usable(p) = !isnothing(p.basetype) && p.rosvalue isa Integer && typemin(p.basetype) <= p.rosvalue <= typemax(p.basetype)
@@ -431,28 +432,36 @@ function constantgroups(def::Definition, properties::AbstractVector{ConstantProp
         T = properties[first(members)].basetype
         names = [properties[i].name for i in members]
         prefix = commonprefix(names)
-        field = linkedfield(def, properties, members, blocks)
-        isnothing(prefix) && isnothing(field) && continue
+        fields, explicit = linkedfields(def, properties, members, blocks)
+        isnothing(prefix) && isempty(fields) && continue
         variants = Pair{Symbol, T}[(isnothing(prefix) ? name : Symbol(chopprefix(String(name), "$(prefix)_"))) => convert(T, properties[i].rosvalue)
             for (i, name) in zip(members, names)]
-        groupname = isnothing(prefix) ? Symbol(uppercase(String(def.fields[field].name))) : Symbol(prefix)
-        push!(groups, ConstantGroup(groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, field))
+        groupname = isnothing(prefix) ? Symbol(uppercase(String(def.fields[first(fields)].name))) : Symbol(prefix)
+        push!(groups, ConstantGroup(groupname, properties[first(members)].basetypeexpr, isbitflaggroup(last.(variants)), members, variants, fields, explicit))
     end
     return groups
 end
 
-# The index of the field of `def` holding the values of the constant `properties` at `members`, or `nothing`: the first field of their type whose comment names one of them in its first all-uppercase word, else the field directly after or before them, else the only field of their type if they are the only block of that type.
-function linkedfield(def::Definition, properties::AbstractVector{ConstantProperty}, members::AbstractVector{Int}, blocks::AbstractVector{<:AbstractVector{Int}})
+# The indices of the fields of `def` holding the values of the constant `properties` at `members`, and whether a comment names them: the fields of their type that the comment above them starts with, like `# a, b and c codes`, else the fields of their type whose comments name one of them in their first all-uppercase word, else the field directly after or before them, else the only field of their type if they are the only block of that type.
+function linkedfields(def::Definition, properties::AbstractVector{ConstantProperty}, members::AbstractVector{Int}, blocks::AbstractVector{<:AbstractVector{Int}})
     T = properties[first(members)].basetype
     fits(f) = f.line > 0 && fieldeltype(f.type) === T
+    list = match(r"^\s*([a-z][a-z0-9_]*(?:(?:\s*,\s*|,?\s+and\s+)[a-z][a-z0-9_]*)*)", def.constants[first(members)].comment)
+    listed = isnothing(list) ? Union{Int, Nothing}[] :
+        [findfirst(f -> f.line > 0 && String(f.name) == name, def.fields) for name in split(list[1], r"\s*,\s*|,?\s+and\s+")]
+    # A comment starting with a field name lists fields, of which those of the constants' type hold their values.
+    if !isempty(listed) && !isnothing(first(listed))
+        linked = unique(Int[i for i in listed if !isnothing(i) && fits(def.fields[i])])
+        isempty(linked) || return linked, true
+    end
     names = [String(def.constants[i].name) for i in members]
-    i = findfirst(f -> fits(f) && commentword(f) in names, def.fields)
-    isnothing(i) || return i
+    named = findall(f -> fits(f) && commentword(f) in names, def.fields)
+    isempty(named) || return named, true
     i = adjacentfield(def, properties, members)
-    isnothing(i) || return i
+    isnothing(i) || return [i], false
     candidates = findall(fits, def.fields)
     others = count(b -> b != members && length(b) >= 2 && properties[first(b)].basetype === T, blocks)
-    return length(candidates) == 1 && others == 0 ? only(candidates) : nothing
+    return length(candidates) == 1 && others == 0 ? candidates : Int[], false
 end
 
 # The first all-uppercase word of the comment of the field `f`, or `nothing`.
@@ -559,23 +568,28 @@ fieldeltype(::Type{Sequence{T}}) where T = T
 
 Return the constant group of each field of `def` that has one, by field index.
 
-A group fits a field whose name contains the group name, ignoring case, and that holds values of the group's base type, alone or in an array or sequence. Of several fitting groups, the longest name wins, and of several fitting fields, the one closest to the group's constants. A group fitting no field belongs to the field holding its values (see `linkedfield`) if that has no group yet.
+A group belongs to the fields that a comment names as holding its values (see `linkedfields`), unless an earlier group has them. A group without such fields fits a field whose name contains the group name, ignoring case, that holds values of the group's base type, alone or in an array or sequence, and that has no group yet. Of several fitting groups, the longest name wins, and of several fitting fields, the one closest to the group's constants. A group that fits no field belongs to the other fields holding its values that have no group yet.
 """
 function fieldgroups(def::Definition, groups::AbstractVector{<:ConstantGroup})
+    result = Dict{Int, ConstantGroup}()
+    for g in groups, i in g.fields
+        g.explicit && !haskey(result, i) && (result[i] = g)
+    end
+    unlinked = filter(g -> !any(h -> h === g, values(result)), groups)
     fits(g::ConstantGroup{B}, f::Field) where B = fieldeltype(f.type) === B && occursin(lowercase(String(g.prefix)), String(f.name))
     candidates = Dict{Int, ConstantGroup}()
     for (i, f) in enumerate(def.fields)
-        fitting = filter(g -> fits(g, f), groups)
+        haskey(result, i) && continue
+        fitting = filter(g -> fits(g, f), unlinked)
         isempty(fitting) || (candidates[i] = argmax(g -> length(String(g.prefix)), fitting))
     end
     distance(i, g) = minimum(abs(def.fields[i].line - def.constants[m].line) for m in g.members)
-    result = Dict{Int, ConstantGroup}()
     for g in unique(values(candidates))
         i = argmin(i -> (distance(i, g), i), [i for (i, h) in candidates if h === g])
         result[i] = g
     end
-    for g in groups
-        isnothing(g.field) || haskey(result, g.field) || any(h -> h === g, values(result)) || (result[g.field] = g)
+    for g in unlinked, i in g.fields
+        any(h -> h === g, values(result)) || haskey(result, i) || (result[i] = g)
     end
     return result
 end
