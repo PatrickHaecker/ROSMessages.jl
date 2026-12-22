@@ -8,6 +8,7 @@
 - Constant groups are the constants that follow each other with increasing values, named by their common prefix or by the field holding their values, e.g. `LEVEL.OK` in `diagnostic_msgs/DiagnosticStatus`. This also fixes split groups like `RELIABILITY_BEST` in `rosgraph_msgs/QoSProfile` and false ones like `LINE` in `visualization_msgs/Marker`.
 - A type override of a numeric field without a default gets the ROS default converted to the new type, or its bits for an enum or bit flag type, so `@override service::UInt16` no longer fails on `UInt16()`.
 - `@override GROUP as NEW_NAME` renames a constant group, so messages with groups of the same name, like `LEVEL` in `diagnostic_msgs/DiagnosticStatus` and `rcl_interfaces/Log`, can be imported into one module.
+- A type that fails its layout check gets no `rosname` and C methods, so a later import of its ROS type no longer reuses it.
 
 ## 0.1.1 (2026-11-13)
 

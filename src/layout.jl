@@ -103,38 +103,31 @@ function csize(::Type{SVector{N, T}}, definition) where {N, T}
 end
 
 """
-    check_layout(T::DataType, expected::Tuple, alignment::Int)
+    check_layout(T::DataType, ros::AbstractString, expected::Tuple, alignment::Int)
 
-Throw an `ArgumentError` unless `T` has the memory layout of the C struct of its ROS message.
+Throw an `ArgumentError` unless `T` has the memory layout of the C struct of the ROS message `ros`.
 
-`expected` holds a named tuple `(; offset, size)` for each field of `T`. It also holds `rosfields`, the ROS field names, if they differ from the Julia field name, and `pointers`, the sequences and strings of the ROS fields, recursively through nested messages and arrays, as pairs of their offset within the field and the `(; size, alignment, pointers)` of their elements, sorted by offset. `@importrosmsg` calls this after defining a type, so that a field override cannot change the layout unnoticed, neither of the struct nor of the elements its sequences and strings point to.
+`expected` holds a named tuple `(; offset, size)` for each field of `T`. It also holds `rosfields`, the ROS field names, if they differ from the Julia field name, and `pointers`, the sequences and strings of the ROS fields, recursively through nested messages and arrays, as pairs of their offset within the field and the `(; size, alignment, pointers)` of their elements, sorted by offset. `@importrosmsg` calls this directly after defining a type and before defining its methods, so that a field override cannot change the layout unnoticed, neither of the struct nor of the elements its sequences and strings point to, and a rejected type is no import that a later one could reuse.
 
 ```jldoctest
 julia> struct Stamp; sec::Int32; nanosec::UInt32; end
 
-julia> ROSMessages.rosname(::Type{Stamp}) = "builtin_interfaces/msg/Time";
-
-julia> ROSMessages.check_layout(Stamp, ((offset = 0, size = 4), (offset = 4, size = 4)), 4)
+julia> ROSMessages.check_layout(Stamp, "builtin_interfaces/msg/Time", ((offset = 0, size = 4), (offset = 4, size = 4)), 4)
 
 julia> struct WideStamp; sec::Int64; nanosec::UInt32; end
 
-julia> ROSMessages.rosname(::Type{WideStamp}) = "builtin_interfaces/msg/Time";
-
-julia> ROSMessages.check_layout(WideStamp, ((offset = 0, size = 4), (offset = 4, size = 4)), 4)
+julia> ROSMessages.check_layout(WideStamp, "builtin_interfaces/msg/Time", ((offset = 0, size = 4), (offset = 4, size = 4)), 4)
 ERROR: ArgumentError: field `sec` of `WideStamp` (ROS builtin_interfaces/msg/Time: sec) has type Int64 of 8 bytes instead of 4 bytes.
 [...]
 
 julia> struct Bytes; data::Sequence{UInt16}; end
 
-julia> ROSMessages.rosname(::Type{Bytes}) = "p/msg/Bytes";
-
-julia> ROSMessages.check_layout(Bytes, ((offset = 0, size = 24, pointers = (0 => (size = 1, alignment = 1, pointers = ()),)),), 8)
+julia> ROSMessages.check_layout(Bytes, "p/msg/Bytes", ((offset = 0, size = 24, pointers = (0 => (size = 1, alignment = 1, pointers = ()),)),), 8)
 ERROR: ArgumentError: field `data` of `Bytes` (ROS p/msg/Bytes: data) has elements of type UInt16 of 2 bytes instead of 1 bytes.
 [...]
 ```
 """
-function check_layout(T::DataType, expected::Tuple, alignment::Int)
-    ros = rosname(T)
+function check_layout(T::DataType, ros::AbstractString, expected::Tuple, alignment::Int)
     for (i, item) in enumerate(expected)
         rosfields = get(item, :rosfields, fieldname(T, i))
         F = fieldtype(T, i)

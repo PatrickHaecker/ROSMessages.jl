@@ -433,6 +433,15 @@ end
     evalimport(m, :(@importrosmsg rosmessages_test/Labels))
     @latest
     @test fieldtype(m.Labels, :all) === Sequence{m.Labeled}
+    # A rejected type is no import that a later one reuses, while its groups are.
+    rejected = newmodule()
+    @test_throws ArgumentError evalimport(rejected, :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override status::Int16
+    end))
+    @test isnothing(ROSMessages.imported(rejected, MsgName("sensor_msgs", "msg", "NavSatStatus"), true))
+    evalimport(rejected, :(@importrosmsg sensor_msgs/NavSatStatus as RetriedStatus))
+    @latest
+    @test fieldtype(rejected.RetriedStatus, :status) === rejected.STATUS.T
     evalimport(m, :(@importrosmsg rosmessages_test/Mixed as SameElements begin
         @override name::Sequence{UInt8}
         @override more::Sequence{Int16}
@@ -573,7 +582,7 @@ end
     @latest
     @test aliases.STATE.FIRST === aliases.STATE.ALIAS
     @test ROSMessages.EnumX.symbol_map(aliases.STATE.T) == [:FIRST => UInt8(1), :ALIAS => UInt8(1)]
-    @test ROSMessages.groupmessage(aliases.STATE.T) === aliases.Aliases
+    @test ROSMessages.groupmessage(aliases.STATE.T) == "rosmessages_test/msg/Aliases"
     @test isempty(ROSMessages.constantcode(ROSMessages.ImportContext(aliases), :Aliases, def, NOCONSTANTS).definitions)
     for (name, text) in (
         (MsgName("other", "msg", "Aliases"), "uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1"),
@@ -612,7 +621,7 @@ end
     parametric = newmodule()
     evalimport(parametric, :(@importrosmsg immutable sensor_msgs/NavSatStatus as ParamStatus{T}))
     @latest
-    @test ROSMessages.groupmessage(parametric.STATUS.T) === parametric.ParamStatus
+    @test ROSMessages.groupmessage(parametric.STATUS.T) == "sensor_msgs/msg/NavSatStatus"
     evalimport(parametric, :(@importrosmsg sensor_msgs/NavSatStatus as OrdinaryStatus))
     @latest
     @test Int8(parametric.STATUS.NO_FIX) == -1
@@ -782,7 +791,7 @@ end
     @latest
     @test m.SERVICE.T <: ROSMessages.BitFlags.BitFlag && m.STATUS.T <: Enum && m.COVARIANCE_TYPE.T <: Enum
     @test UInt16(m.SERVICE.GPS | m.SERVICE.GALILEO) == 0x0009
-    @test ROSMessages.groupmessage(m.SERVICE.T) === m.Status
+    @test ROSMessages.groupmessage(m.SERVICE.T) == "sensor_msgs/msg/NavSatStatus"
     # A second import of the same ROS type reuses the bit flags.
     evalimport(m, :(@importrosmsg sensor_msgs/NavSatStatus as MutableStatus))
     @latest
@@ -903,7 +912,7 @@ end
     @latest
     @test fieldtype(diamond.Left, :shared) === fieldtype(diamond.Right, :shared) === diamond.SharedEnum
     @test diamond.STATE.FIRST === diamond.STATE.ALIAS
-    @test ROSMessages.groupmessage(diamond.STATE.T) === diamond.SharedEnum
+    @test ROSMessages.groupmessage(diamond.STATE.T) == "rosmessages_test/msg/SharedEnum"
 
     service = newmodule()
     evalimport(service, :(@importrosmsg rosmessages_test/srv/Shared))
@@ -1115,7 +1124,7 @@ end
         end
         """)
     @test !contains(enum_text, "groupmessage") && !contains(enum_text, "check_layout")
-    @test ROSMessages.groupmessage(enum_module.SERVICE.T) === enum_module.Status
+    @test ROSMessages.groupmessage(enum_module.SERVICE.T) == "sensor_msgs/msg/NavSatStatus"
     evalimport(enum_module, :(@importrosmsg immutable sensor_msgs/NavSatStatus as OtherStatus))
     @latest
     @test UInt16(enum_module.SERVICE.GPS) == 1

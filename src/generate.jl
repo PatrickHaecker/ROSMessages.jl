@@ -603,6 +603,11 @@ function fieldgroups(def::Definition, groups::AbstractVector{<:ConstantGroup})
     return result
 end
 
+"""
+    groupmessage(T::Type)
+
+Return the ROS name of the message whose constants form the enum or bit flag type `T`, which a later import of that message checks to reuse the group.
+"""
 function groupmessage end
 
 enumx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:EnumX)), QuoteNode(Symbol("@enumx")))
@@ -611,7 +616,7 @@ isgroupdefinition(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] in (enumx_macro(
 
 # Whether `T` is the type of the enum or bit flag `group`, defined by an earlier import of the ROS type `name`.
 function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where B
-    applicable(groupmessage, T) && isrostype(groupmessage(T), name) || return false
+    applicable(groupmessage, T) && groupmessage(T) == string(name) || return false
     return if group.bitflags
         # The name map is sorted by value, which is unique for bit flags.
         T <: BitFlags.BitFlag && applicable(BitFlags.namemap, T) && BitFlags.basetype(T) === B &&
@@ -623,8 +628,8 @@ function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where 
     end
 end
 
-# Return the definition of `group`, which the type `typename` uses, and the `groupmessage` method, which uses `typename`, or `nothing` if an earlier import defined the group.
-function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::ConstantGroup)
+# Return the definition of `group` and its `groupmessage` method, or `nothing` if an earlier import defined the group.
+function groupcode(s::ImportContext, def::Definition, group::ConstantGroup)
     name = group.name
     kind = group.bitflags ? "BitFlags flag" : "EnumX enum"
     type_name = grouptypename(group)
@@ -666,7 +671,7 @@ function groupcode(s::ImportContext, typename::Symbol, def::Definition, group::C
         entries)
     message_definition = Expr(:(=),
         Expr(:call, Expr(:., :ROSMessages, QuoteNode(:groupmessage)), Expr(:(::), Expr(:curly, :Type, grouptype(group)))),
-        typename)
+        string(def.name))
     return definition, message_definition
 end
 
@@ -699,7 +704,7 @@ end
 """
     constantcode(typename::Symbol, def::Definition, constants; groupoverrides)
 
-Return the code for the constants of `def` with the overridden `constants` (pairs of [`Constant`](@ref) and [`Override`](@ref)) and the renames of constant groups in `groupoverrides` applied: the `definitions` of the enum and bit flag groups, which precede the type `typename`, the `code` defining the remaining constants as properties of `typename` and the module constants, which follows the type, and the `groups`.
+Return the code for the constants of `def` with the overridden `constants` (pairs of [`Constant`](@ref) and [`Override`](@ref)) and the renames of constant groups in `groupoverrides` applied: the `definitions` of the enum and bit flag groups with their [`groupmessage`](@ref) methods, which precede the type `typename`, the `code` defining the remaining constants as properties of `typename` and the module constants, which follows the type, and the `groups`.
 
 Without `as` or with `as TypeName.NAME`, an override changes the property. With `as NAME`, it defines the module constant `NAME` and keeps the property.
 
@@ -750,12 +755,8 @@ function constantcode(s::ImportContext, typename::Symbol, def::Definition, const
     definitions = Any[]
     grouped = Set{Int}()
     for group in groups
-        groupdefinition = groupcode(s, typename, def, group)
-        if !isnothing(groupdefinition)
-            definition, message_definition = groupdefinition
-            push!(definitions, definition)
-            push!(code, message_definition)
-        end
+        groupdefinition = groupcode(s, def, group)
+        isnothing(groupdefinition) || append!(definitions, groupdefinition)
         union!(grouped, group.members)
     end
     remaining = [p for (i, p) in enumerate(properties) if !(i in grouped)]
@@ -841,7 +842,7 @@ end
 """
     typecode(s::ImportContext, t::TypeSpec)
 
-Return the top-level expressions defining the Julia type described by `t`: the enum and bit flag groups of its constants, the struct, equality, hashing, the ROS name, the C functions, the other constants and the layout check.
+Return the top-level expressions defining the Julia type described by `t`: the enum and bit flag groups of its constants, the struct, the layout check, equality, hashing, the ROS name, the C functions and the other constants.
 
 Defining the struct references its nested types, which `s` defines first if needed. A field gets the type of its constant group (see [`fieldgroups`](@ref)) unless an override sets its type, so the groups precede the struct.
 """
@@ -856,17 +857,6 @@ function typecode(s::ImportContext, t::TypeSpec)
     head = isnothing(supertype) ? T : Expr(:<:, T, supertype)
     body = Expr(:block, (:($(f.name)::$(f.type) = $(f.default)) for f in fields)...)
     kwdef = mutable ? :(ROSMessages.var"@kwdef!") : :(Base.var"@kwdef")
-    code = Any[constants.definitions; Expr(:macrocall, kwdef, nothing, Expr(:struct, mutable, head, body))]
-    push!(code, :(Base.:(==)(x::$typename, y::$typename) = ROSMessages.fieldvalues(x) == ROSMessages.fieldvalues(y)))
-    push!(code, :(Base.isequal(x::$typename, y::$typename) = isequal(ROSMessages.fieldvalues(x), ROSMessages.fieldvalues(y))))
-    push!(code, :(Base.hash(x::$typename, h::UInt) = hash(ROSMessages.fieldvalues(x), hash($(string(name)), h))))
-    # One statement per field, as a loop over field indices boxes each value.
-    mutable && push!(code, :(function Base.copy!(dst::$typename, src::$typename)
-        $((:(setfield!(dst, $(QuoteNode(f.name)), getfield(src, $(QuoteNode(f.name))))) for f in fields)...)
-        return dst
-    end))
-    append!(code, ccode(name, typename, mutable))
-    append!(code, constants.code)
     concrete = isempty(params) ? typename : Expr(:curly, typename, (isexpr(p, :<:, 2) ? p.args[2] : :Any for p in params)...)
     expected = map(fields) do f
         start, stop = first(f.rosfields), last(f.rosfields)
@@ -879,7 +869,19 @@ function typecode(s::ImportContext, t::TypeSpec)
         isempty(pointers) || push!(item.args, Expr(:(=), :pointers, Tuple(pointers)))
         return item
     end
-    push!(code, :(ROSMessages.check_layout($concrete, $(Expr(:tuple, expected...)), $(layout.alignment))))
+    # Only a type passing the layout check gets the `rosname` method that marks it as an import, so no later import reuses a rejected type.
+    code = Any[constants.definitions; Expr(:macrocall, kwdef, nothing, Expr(:struct, mutable, head, body));
+               :(ROSMessages.check_layout($concrete, $(string(name)), $(Expr(:tuple, expected...)), $(layout.alignment)))]
+    push!(code, :(Base.:(==)(x::$typename, y::$typename) = ROSMessages.fieldvalues(x) == ROSMessages.fieldvalues(y)))
+    push!(code, :(Base.isequal(x::$typename, y::$typename) = isequal(ROSMessages.fieldvalues(x), ROSMessages.fieldvalues(y))))
+    push!(code, :(Base.hash(x::$typename, h::UInt) = hash(ROSMessages.fieldvalues(x), hash($(string(name)), h))))
+    # One statement per field, as a loop over field indices boxes each value.
+    mutable && push!(code, :(function Base.copy!(dst::$typename, src::$typename)
+        $((:(setfield!(dst, $(QuoteNode(f.name)), getfield(src, $(QuoteNode(f.name))))) for f in fields)...)
+        return dst
+    end))
+    append!(code, ccode(name, typename, mutable))
+    append!(code, constants.code)
     return code
 end
 
