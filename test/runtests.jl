@@ -1166,12 +1166,15 @@ end
     @test constant_module.KIND === UInt8(1)
     @test !contains(read(constant_file, String), "KIND =")
 
-    definefile(joinpath(share, "Spelled.msg"), "float64 a\nfloat64 b\nfloat64 c\nfloat64 d\n")
+    definefile(joinpath(share, "Spelled.msg"), "float64 a\nfloat64 b\nfloat64 c\nfloat64 d\nfloat64 e\nfloat64[2] f\nfloat64 g\nfloat64 h\nfloat64 i\nfloat64 j\nfloat64 k\nfloat64 l\nfloat64 n\n")
     spelled_source = joinpath(dir, "spelled_source.jl")
     spelled_file = joinpath(dir, "gen", "Spelled.jl")
     write(spelled_source, """
         const m = 1.0
         const s = 2.0
+        macro fieldtype64()
+            return :Float64
+        end
         @importrosmsg rosmessages_test/Spelled in "gen/Spelled.jl" begin
             @override a = 0.0m/s  # in m/s
             @override b =
@@ -1179,7 +1182,16 @@ end
             @override c = length("a#b") * m  # "#" in a string
             @override d = (1.0 +
                 m)
+            @override e::typeof(0.0u"m") = NaN * u"m"
+            @override f::SVector{2, typeof(0.0u"m")} = zeros(SVector{2, typeof(0.0u"m")})
+            @override(g = 2m/s)
+            @override h::typeof((; v = 2m/s).v) = 2 * m / s
+            @override i = 0.5m/s  # like 0.5 * m / s
+            @override j::@fieldtype64
+            @override k::(true ? Float64 : Float32)
+            @override l::typeof(0.0u"m") = 0.0u"m"; @override n::typeof(0.0 * u"m") = 0.0 * u"m"
         end
+        @importrosmsg rosmessages_test/Spelled as Compact in "gen/Compact.jl" begin @override a = 0.0m/s end
         """)
     spelled_module = newmodule()
     Base.include(spelled_module, spelled_source)
@@ -1190,8 +1202,24 @@ end
             b::Float64 = 2 * pi / 3
             c::Float64 = length("a#b") * m
             d::Float64 = 1.0 + m
+            e::typeof(0.0u"m") = NaN * u"m"
+            f::SVector{2, typeof(0.0u"m")} = zeros(SVector{2, typeof(0.0u"m")})
+            g::Float64 = 2m/s
+            h::typeof((; v = 2m/s).v) = 2 * m / s
+            i::Float64 = 0.5m/s
+            j::(@fieldtype64) = ROSMessages.overridedefault((@fieldtype64), Float64(0.0))
+            k::(true ? Float64 : Float32) = ROSMessages.overridedefault((true ? Float64 : Float32), Float64(0.0))
+            l::typeof(0.0u"m") = 0.0u"m"
+            n::typeof(0.0 * u"m") = 0.0 * u"m"
         end
         """)
+    # The generated file defines the same field types when included.
+    included = newmodule()
+    Base.include_string(included, "const m = 1.0\nconst s = 2.0\nmacro fieldtype64()\n    return :Float64\nend\n")
+    Base.include(included, spelled_file)
+    @latest
+    @test fieldtypes(included.Spelled) == fieldtypes(spelled_module.Spelled)
+    @test contains(read(joinpath(dir, "gen", "Compact.jl"), String), "a::Float64 = 0.0m/s\n")
 
     enum_source = joinpath(dir, "enum_source.jl")
     enum_file = joinpath(dir, "gen", "Status.jl")

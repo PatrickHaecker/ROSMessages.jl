@@ -1079,10 +1079,11 @@ function render(s::ImportContext, spec::ImportSpec)
     println(io, "# Do not edit it: `@importrosmsg` overwrites it whenever the generated content changes.")
     context = IOContext(io, :module => s.caller)
     spellings = IdDict{Any, String}()
-    for o in spec.type.overrides
-        o.default isa Some{Expr} || continue
-        text = spelling(something(o.default), o.source)
-        isnothing(text) || (spellings[something(o.default)] = text)
+    for o in spec.type.overrides, (ex, istype) in ((isnothing(o.default) ? nothing : something(o.default), false), (o.type, true))
+        # A name prints as written anyway, and replacing it would replace every use of that name.
+        ex isa Expr || continue
+        text = spelling(ex, o, istype)
+        isnothing(text) || (spellings[ex] = text)
     end
     for ex in s.exprs
         declaration = isgroupdefinition(ex) || isexpr(ex, :macrocall, 3) && isexpr(ex.args[3], :struct)

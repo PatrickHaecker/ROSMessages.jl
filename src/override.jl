@@ -127,30 +127,70 @@ function split_declaration(ex)
     return ex, type, default
 end
 
-# Return the text of `default` in the `@override` statement at `source`, or `nothing` if the file is unreadable or the text spans several lines.
+# Return the text of the type (`istype`) or default `ex` of the override `o` as written in its `@override` statement, in parentheses if the field line needs them, or `nothing` if the file is unreadable or the text spans several lines.
 # An `Expr` keeps no spelling: `0.0m/s` and `(0.0m)/s` parse to the same `Expr`, which `print` writes as `(0.0m) / s`.
 # No printing rule can restore it: `2pi/3` and `2 * pi / 3` parse to the same `Expr` as well, so any rule changes one of them.
-# Hopefully, the provenance of JuliaLowering, which links each syntax node to its source range, reduces this search to a lookup.
-function spelling(default::Expr, source::LineNumberNode)
-    file = string(source.file)
+# JuliaSyntax keeps the source range of each syntax node, so the text is that of the type or default node of `o` parsing to `ex`.
+function spelling(ex::Expr, o::Override, istype::Bool)
+    file = string(o.source.file)
     isfile(file) || return nothing
     statement = ""
-    for line in Iterators.drop(eachline(file), source.line - 1)
+    for line in Iterators.drop(eachline(file), o.source.line - 1)
         statement *= line * '\n'
         isexpr(Meta.parse(statement; raise = false), :incomplete) || break
     end
-    target = Base.remove_linenums!(copy(default))
-    matches(text) = Base.remove_linenums!(Meta.parse(text; raise = false)) == target
-    for i in findall('=', statement)
-        text = strip(statement[i + 1:end])
-        matches(text) || continue
-        for j in findall('#', text)
-            matches(text[1:prevind(text, j)]) && (text = rstrip(text[1:prevind(text, j)]); break)
-        end
-        return occursin('\n', text) ? nothing : String(text)
+    target = striplines(ex)
+    for node in overrideparts(JuliaSyntax.parsestmt(JuliaSyntax.SyntaxNode, statement; ignore_errors = true), o)
+        striplines(Expr(node)) == target || continue
+        text = String(JuliaSyntax.sourcetext(node))
+        occursin('\n', text) && return nothing
+        # The source range of a parenthesized node excludes the parentheses, which the field line may need, like for `(a ? B : C)` or a macro call as a type.
+        line(t) = striplines(Meta.parse(istype ? "_::$t = _" : "_::_ = $t"; raise = false))
+        return line(text) == line("($text)") ? text : "($text)"
     end
     return nothing
 end
+
+# The syntax nodes of the type and default of the `@override` statement of `o` in `node`, recursively.
+function overrideparts(node, o::Override, parts = JuliaSyntax.SyntaxNode[])
+    children = something(JuliaSyntax.children(node), ())
+    if JuliaSyntax.kind(node) == JuliaSyntax.K"macrocall" && Expr(node).args[1] === Symbol("@override")
+        # Several overrides on one line need the one of `o`, which is the only one for its ROS names in its part.
+        parsed = Override(Expr(node))
+        (parsed.rosnames, parsed.part) == (o.rosnames, o.part) && foreach(arg -> declarationparts!(parts, arg), children[2:end])
+    else
+        foreach(child -> overrideparts(child, o, parts), children)
+    end
+    return parts
+end
+
+# Collect the type and default of the declaration `node`, `name[::Type][ = default]`.
+function declarationparts!(parts, node)
+    kind = JuliaSyntax.kind(node)
+    if kind == JuliaSyntax.K"="
+        name, default = JuliaSyntax.children(node)
+        push!(parts, default)
+        declarationparts!(parts, name)
+    elseif kind == JuliaSyntax.K"::"
+        push!(parts, last(JuliaSyntax.children(node)))
+    end
+    return parts
+end
+
+# `ex` without source locations, which differ between a parsed text and the override, also in a macro call like `u"m"`.
+function striplines(ex::Expr)
+    args = Any[]
+    for (i, a) in enumerate(ex.args)
+        if a isa LineNumberNode
+            # A macro call keeps its position for the source location.
+            ex.head === :macrocall && i == 2 && push!(args, nothing)
+        else
+            push!(args, striplines(a))
+        end
+    end
+    return Expr(ex.head, args...)
+end
+striplines(x) = x
 
 rosfieldnames(x::Symbol, ::LineNumberNode) = [x]
 function rosfieldnames(x, source::LineNumberNode)
