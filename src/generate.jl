@@ -944,7 +944,7 @@ Define a Julia struct with the memory layout of the C struct of a ROS message, r
 
 The type is mutable unless `immutable` is given, because a message needs a fixed address for C to read and write it. A type contained in another message needs to be immutable, as C stores it inline. A service (`srv/`) defines the two types `TypeName_Request` and `TypeName_Response`. Nested message types are defined as immutable types named like the message, unless the module has an immutable type for them already. `@kwdef` provides keyword and zero-argument constructors with the ROS defaults; a mutable type additionally gets a reconstructor (see [`@kwdef!`](@ref)) and `copy!`.
 
-With `in "file.jl"`, the struct, enum and bit flag declarations are written to that file, relative to the calling file, whenever they change. The macro defines the types and methods itself; the generated file is not included.
+With `in "file.jl"`, the struct, enum and bit flag declarations are written to that file, relative to the calling file, whenever they change and after the types passed their layout checks. The macro defines the types and methods itself; the generated file is not included.
 
 `@importrosmsg` needs to be a top-level statement of its own, not part of a function, a `let` block or another expression: types, parameters, supertypes and overrides can only use global names, and nested types are found among the types defined by earlier statements.
 
@@ -968,16 +968,21 @@ macro importrosmsg(args...)
     s = ImportContext(__module__, __source__)
     import!(s, spec.type)
     isempty(s.exprs) && return nothing
-    isnothing(spec.file) || writefile(s, spec)
-    return esc(Expr(:block, resolved(s.exprs)..., nothing))
+    code = resolved(s.exprs)
+    if !isnothing(spec.file)
+        # Creating the directory now lets an unusable path fail before any type is defined, so a retry defines and writes again.
+        isdir(spec.file) && throw(ArgumentError("$(spec.source): `$(spec.file)` is a directory, not a file to generate."))
+        mkpath(dirname(spec.file))
+        # Writing the file last keeps a failed definition or layout check out of it.
+        push!(code, Expr(:call, GlobalRef(ROSMessages, :writefile), spec.file, render(s, spec)))
+    end
+    return esc(Expr(:block, code..., nothing))
 end
 
-# Write the generated code to the file of `spec` unless the file has this content already, which keeps its mtime for tools watching it.
-function writefile(s::ImportContext, spec::ImportSpec)
-    text = render(s, spec)
-    isfile(spec.file) && read(spec.file, String) == text && return nothing
-    mkpath(dirname(spec.file))
-    write(spec.file, text)
+# Write `text` to the generated file at `path` unless the file has this content already, which keeps its mtime for tools watching it.
+function writefile(path::AbstractString, text::AbstractString)
+    isfile(path) && read(path, String) == text && return nothing
+    write(path, text)
     return nothing
 end
 

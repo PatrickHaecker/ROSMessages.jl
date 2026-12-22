@@ -200,7 +200,7 @@ RCLC uses this to type point clouds by their point type.
 end
 ```
 
-The macro does not execute the generated file: it returns the type definitions, methods, and layout checks to Julia directly. The generated file does not contain the methods or layout checks. The suggested file name is the Julia type name in a `gen` directory. Missing directories are created. The file is only written if its content changes, e.g. after changing an override or the msg file, and starts with a comment stating that it is generated and must not be edited.
+The macro does not execute the generated file: it returns the type definitions, methods, and layout checks to Julia directly. The generated file does not contain the methods or layout checks. The suggested file name is the Julia type name in a `gen` directory. Missing directories are created. The file is only written if its content changes, e.g. after changing an override or the msg file, and only after all types passed their layout checks. It starts with a comment stating that it is generated and must not be edited.
 
 ### C Functions
 `ROSMessages.jl` defines methods calling the C libraries of each imported type:

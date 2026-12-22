@@ -999,7 +999,27 @@ end
         e
     end
     @test err isa LoadError && contains(sprint(showerror, err), "isbits") && contains(sprint(showerror, err), "frame_id")
-    @test !contains(read(managed_file, String), "check_layout")
+    # A rejected type writes no file.
+    @test !isfile(managed_file)
+    # An unusable path fails before any type is defined, so a retry after fixing it defines the type and writes the file.
+    blocked_source = joinpath(dir, "blocked_source.jl")
+    write(joinpath(dir, "blocked"), "")
+    write(blocked_source, "@importrosmsg builtin_interfaces/Time as BlockedStamp in \"blocked/BlockedStamp.jl\"\n")
+    blocked_module = newmodule()
+    @test_throws LoadError Base.include(blocked_module, blocked_source)
+    rm(joinpath(dir, "blocked"))
+    Base.include(blocked_module, blocked_source)
+    @test isfile(joinpath(dir, "blocked", "BlockedStamp.jl"))
+    mkpath(joinpath(dir, "gen", "Directory.jl"))
+    write(blocked_source, "@importrosmsg builtin_interfaces/Time as DirectoryStamp in \"gen/Directory.jl\"\n")
+    err = try
+        Base.include(newmodule(), blocked_source)
+        nothing
+    catch e
+        e isa LoadError || rethrow()
+        e
+    end
+    @test err isa LoadError && contains(sprint(showerror, err), "is a directory, not a file to generate")
 
     deferred_module = newmodule()
     deferred_file = joinpath(dir, "gen", "Deferred.jl")
