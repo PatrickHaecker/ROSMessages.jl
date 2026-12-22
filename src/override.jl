@@ -2,7 +2,8 @@ const OVERRIDE_SYNTAX = """
     @override ros_field[ as julia_field][::JuliaType][ = default]
     @override (ros_field, next_ros_field, …) as julia_field::JuliaType[ = default]
     @override ROS_CONSTANT[ as [TypeName.]JULIA_CONSTANT][::JuliaType]
-    @override CONSTANT_GROUP[.T] as JULIA_NAME"""
+    @override CONSTANT_GROUP[.T] as JULIA_NAME
+    @override Request.… / @override Response.…  (for a service, any of the above)"""
 
 # Indent each line by four spaces, e.g. to show the syntax as code in a docstring.
 indent(s::AbstractString) = replace(s, r"^"m => "    ")
@@ -12,7 +13,7 @@ $(indent(OVERRIDE_SYNTAX))
 
 Override a field, constant or constant group of a ROS message in the `begin` `end` block of [`@importrosmsg`](@ref).
 
-A constant outside a constant group is a property of the imported type. `as TypeName.JULIA_CONSTANT` renames that property, while `as JULIA_CONSTANT` additionally defines a module constant. `@override CONSTANT_GROUP as JULIA_NAME` names the module of an enum or bit flag group `JULIA_NAME`, e.g. to import two messages with a group of the same name, with several groups of the same name renamed in their order. If a constant has the name of the group, `CONSTANT_GROUP.T` with the name of the group's type targets the group. `@importrosmsg` reads these lines itself, so `@override` throws an `ArgumentError` anywhere else.
+A constant outside a constant group is a property of the imported type. `as TypeName.JULIA_CONSTANT` renames that property, while `as JULIA_CONSTANT` additionally defines a module constant. `@override CONSTANT_GROUP as JULIA_NAME` names the module of an enum or bit flag group `JULIA_NAME`, e.g. to import two messages with a group of the same name, with several groups of the same name renamed in their order. If a constant has the name of the group, `CONSTANT_GROUP.T` with the name of the group's type targets the group. For a service, each override starts with `Request.` or `Response.` for the part it overrides, like `@override Request.mode::Mode`. `@importrosmsg` reads these lines itself, so `@override` throws an `ArgumentError` anywhere else.
 
 ```jldoctest
 julia> @importrosmsg builtin_interfaces/Time as Stamp begin
@@ -32,22 +33,22 @@ macro override(xs...)
 end
 
 """
-    Override(rosnames, juliafield, target, type, default, source, grouptype)
+    Override(rosnames, juliafield, target, type, default, source, grouptype, part)
 
-Hold one parsed `@override` line: the ROS fields, constant or constant group it covers, the Julia name, the name after `as` (`nothing` without `as`, a `Symbol`, or `TypeName.NAME` for a constant), the type and default, each `nothing` if not overridden, and `T` of `GROUP.T as NAME`, else `nothing`. A given `default` is wrapped in `Some`, as the default expression `nothing` is valid.
+Hold one parsed `@override` line: the ROS fields, constant or constant group it covers, the Julia name, the name after `as` (`nothing` without `as`, a `Symbol`, or `TypeName.NAME` for a constant), the type and default, each `nothing` if not overridden, `T` of `GROUP.T as NAME`, else `nothing`, and the part `:Request` or `:Response` of a service, else `nothing`. A given `default` is wrapped in `Some`, as the default expression `nothing` is valid.
 
 ```jldoctest
 julia> ROSMessages.Override(:(@override (latitude, longitude) as position::Position = Position(0, 0)))
-ROSMessages.Override([:latitude, :longitude], :position, :position, :Position, Some(:(Position(0, 0))), :(#= none:1 =#), nothing)
+ROSMessages.Override([:latitude, :longitude], :position, :position, :Position, Some(:(Position(0, 0))), :(#= none:1 =#), nothing, nothing)
 
 julia> ROSMessages.Override(:(@override STATUS_FIX as NavSatStatus.FIX::Flag))
-ROSMessages.Override([:STATUS_FIX], :FIX, :(NavSatStatus.FIX), :Flag, nothing, :(#= none:1 =#), nothing)
+ROSMessages.Override([:STATUS_FIX], :FIX, :(NavSatStatus.FIX), :Flag, nothing, :(#= none:1 =#), nothing, nothing)
 
-julia> ROSMessages.Override(:(@override STATUS.T as FIX_STATUS))
-ROSMessages.Override([:STATUS], :FIX_STATUS, :FIX_STATUS, nothing, nothing, :(#= none:1 =#), :T)
+julia> ROSMessages.Override(:(@override Request.STATUS.T as FIX_STATUS))
+ROSMessages.Override([:STATUS], :FIX_STATUS, :FIX_STATUS, nothing, nothing, :(#= none:1 =#), :T, :Request)
 
 julia> ROSMessages.Override(:(@override frame_id))
-ROSMessages.Override([:frame_id], :frame_id, nothing, nothing, nothing, :(#= none:1 =#), nothing)
+ROSMessages.Override([:frame_id], :frame_id, nothing, nothing, nothing, :(#= none:1 =#), nothing, nothing)
 
 julia> ROSMessages.Override(:(@override a b))
 ERROR: ArgumentError: none:1: Each `@override` line needs one of these forms:
@@ -62,6 +63,7 @@ struct Override
     default::Union{Some, Nothing}
     source::LineNumberNode
     grouptype::Union{Symbol, Nothing}
+    part::Union{Symbol, Nothing}
 end
 
 override_error(source::LineNumberNode, message::AbstractString) = ArgumentError("$(source.file):$(source.line): $message")
@@ -75,24 +77,35 @@ function Override(ex)
     grouptype = nothing
     if length(args) == 1
         rosnames, type, default = split_declaration(args[1])
+        part, rosnames = splitpart(rosnames)
         rosnames = rosfieldnames(rosnames, source)
         target = nothing
         juliafield = first(rosnames)
     elseif length(args) == 3 && args[2] === :as
-        if isexpr(args[1], :., 2)
+        part, name = splitpart(args[1])
+        if isexpr(name, :., 2)
             # `GROUP.T as NAME` renames a constant group by the name of its type.
-            grouptype = qualifiedname(args[1], source)
-            rosnames = [args[1].args[1]]
+            grouptype = qualifiedname(name, source)
+            rosnames = [name.args[1]]
             args[3] isa Symbol || throw(syntax_error(source))
         else
-            rosnames = rosfieldnames(args[1], source)
+            rosnames = rosfieldnames(name, source)
         end
         target, type, default = split_declaration(args[3])
         juliafield = target isa Symbol ? target : qualifiedname(target, source)
     else
         throw(syntax_error(source))
     end
-    return Override(rosnames, juliafield, target, type, default, source, grouptype)
+    return Override(rosnames, juliafield, target, type, default, source, grouptype, part)
+end
+
+# Split the part `Request` or `Response` of a service off the ROS name `x` of an override, like `Request.mode`, `Request.(a, b)` or `Request.MODE.T`.
+function splitpart(x)
+    isexpr(x, :., 2) || return nothing, x
+    head, tail = x.args
+    head in (:Request, :Response) && return head, tail isa QuoteNode ? tail.value : tail
+    part, inner = splitpart(head)
+    return part, isnothing(part) ? x : Expr(:., inner, tail)
 end
 
 # Return `NAME` of `TypeName.NAME`.

@@ -10,6 +10,7 @@
 - `@override GROUP as NEW_NAME` renames a constant group, so messages with groups of the same name, like `LEVEL` in `diagnostic_msgs/DiagnosticStatus` and `rcl_interfaces/Log`, can be imported into one module.
 - A type that fails its layout check gets no `rosname` and C methods, so a later import of its ROS type no longer reuses it.
 - A generated file is only written after the types passed their layout checks, so it no longer shows a rejected override.
+- Services support overrides, each starting with the part it overrides, like `@override Request.mode::Mode`. A constant group of the same name in both parts, like `MODE`, is named `MODE_REQUEST` and `MODE_RESPONSE`.
 
 ## 0.1.1 (2026-11-13)
 

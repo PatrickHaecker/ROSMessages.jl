@@ -98,9 +98,10 @@ struct TypeSpec
 end
 TypeSpec(name::MsgName) = TypeSpec(name, Symbol(name.name), false, Any[], nothing, Override[])
 
-# The request and response of the service described by `t`.
-parts(t::TypeSpec) = map(("_Request", "_Response")) do suffix
-    return TypeSpec(MsgName(t.name.package, "srv", t.name.name * suffix), Symbol(t.typename, suffix), t.mutable, Any[], nothing, Override[])
+# The request and response of the service described by `t`, each with the overrides of `t` for its part.
+parts(t::TypeSpec) = map((:Request, :Response)) do part
+    overrides = Override[o for o in t.overrides if o.part === part]
+    return TypeSpec(MsgName(t.name.package, "srv", "$(t.name.name)_$part"), Symbol(t.typename, :_, part), t.mutable, Any[], nothing, overrides)
 end
 
 """
@@ -296,10 +297,50 @@ function import_type!(s::ImportContext, t::TypeSpec)
 end
 
 function import!(s::ImportContext, t::TypeSpec)
-    t.name.interface == "msg" && return import_type!(s, t)
-    isempty(t.overrides) && isempty(t.params) && isnothing(t.supertype) ||
-        throw(ArgumentError("Overrides, type parameters and supertypes are not supported for services, yet."))
-    return map(p -> import_type!(s, p), parts(t))
+    if t.name.interface == "msg"
+        for o in t.overrides
+            isnothing(o.part) || throw(override_error(o.source, "Only the overrides of a service start with `$(o.part).`, but $(t.name) is a message."))
+        end
+        return import_type!(s, t)
+    end
+    isempty(t.params) && isnothing(t.supertype) || throw(ArgumentError("Type parameters and supertypes are not supported for services, yet."))
+    for o in t.overrides
+        isnothing(o.part) && throw(override_error(o.source, "An override of a service needs to start with `Request.` or `Response.` for the part it overrides."))
+    end
+    specs = parts(t)
+    # Existing parts need no definition, which may not even be installed.
+    all(p -> isdefined(s.caller, p.typename), specs) || servicegroups!(s, specs)
+    names = map(p -> import_type!(s, p), specs)
+    # The groups of both parts and their `groupmessage` methods precede both structs, so an override of either part can use the groups of the other.
+    isgroupcode(ex) = isgroupdefinition(ex) || isgroupmessage(ex)
+    s.exprs[:] = [filter(isgroupcode, s.exprs); filter(!isgroupcode, s.exprs)]
+    return names
+end
+
+# Rename each group of a part of a service that no override renames and whose name the other part also defines, like `MODE` to `MODE_REQUEST` and `MODE_RESPONSE`.
+function servicegroups!(s::ImportContext, specs)
+    groups = map(specs) do p
+        # An existing part is reused and defines no groups.
+        isdefined(s.caller, p.typename) && return ConstantGroup[], Set{Int}()
+        def = definition!(s, p.name)
+        _, constants, renames = splitoverrides(def, p.overrides)
+        gs = constantgroups(def, first(constantproperties(s, p.typename, def, constants)))
+        renamed = renamegroups!(gs, def, renames)
+        return gs, renamed
+    end
+    source = something(s.source, LineNumberNode(0))
+    for (i, p) in enumerate(specs)
+        gs, renamed = groups[i]
+        others = Set(g.name for g in first(groups[3 - i]))
+        done = Set{Symbol}()
+        for (j, g) in enumerate(gs)
+            (j in renamed || !(g.name in others) || g.name in done) && continue
+            push!(done, g.name)
+            target = Symbol(g.name, '_', uppercase(last(split(p.name.name, '_'))))
+            push!(p.overrides, Override([g.prefix], target, target, nothing, nothing, source, selectortypename(g), nothing))
+        end
+    end
+    return nothing
 end
 
 function define!(s::ImportContext, t::TypeSpec)
@@ -548,7 +589,7 @@ function juliafields(def::Definition, fieldoverrides::AbstractDict{Symbol, Overr
     i = 1
     while i <= length(def.fields)
         f = def.fields[i]
-        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line), nothing))
+        o = get(fieldoverrides, f.name, Override([f.name], f.name, nothing, nothing, nothing, LineNumberNode(f.line), nothing, nothing))
         if !isnothing(o.type)
             type = o.type
             default = if length(o.rosnames) == 1 && f.type <: Real
@@ -613,6 +654,8 @@ function groupmessage end
 enumx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:EnumX)), QuoteNode(Symbol("@enumx")))
 bitflagx_macro() = Expr(:., Expr(:., :ROSMessages, QuoteNode(:BitFlags)), QuoteNode(Symbol("@bitflagx")))
 isgroupdefinition(ex) = isexpr(ex, :macrocall, 5) && ex.args[1] in (enumx_macro(), bitflagx_macro())
+groupmessage_function() = Expr(:., :ROSMessages, QuoteNode(:groupmessage))
+isgroupmessage(ex) = isexpr(ex, :(=), 2) && isexpr(ex.args[1], :call) && ex.args[1].args[1] == groupmessage_function()
 
 # Whether `T` is the type of the enum or bit flag `group`, defined by an earlier import of the ROS type `name`.
 function isgrouptype(T::DataType, group::ConstantGroup{B}, name::MsgName) where B
@@ -635,13 +678,12 @@ function groupcode(s::ImportContext, def::Definition, group::ConstantGroup)
     type_name = grouptypename(group)
     # A constant of the same name would take a plain `@override GROUP as NEW_NAME`.
     target = any(c -> c.name === group.prefix, def.constants) ? "$(group.prefix).$(selectortypename(group))" : string(group.prefix)
-    hint = if !(def.name in s.imports)
+    hint = if def.name in s.imports
+        part = def.name.interface == "srv" ? string(last(split(def.name.name, '_')), '.') : ""
+        "Rename the group with `@override $part$target as NEW_NAME` in the override block of `@importrosmsg`."
+    else
         "$(def.name) is nested in the imported type, so rename the group with `@override $target as NEW_NAME` in an earlier " *
             "`@importrosmsg immutable $(def.name.package)/$(def.name.name)`."
-    elseif def.name.interface == "srv"
-        "Overrides, which could rename the group, are not supported for services yet."
-    else
-        "Rename the group with `@override $target as NEW_NAME` in the override block of `@importrosmsg`."
     end
     collision(what) = ArgumentError("$kind `$name` for $(def.name) collides with $what in $(s.caller). $hint")
     name in s.bindings && throw(collision("another binding"))
@@ -670,12 +712,38 @@ function groupcode(s::ImportContext, def::Definition, group::ConstantGroup)
         Expr(:(::), name, group.basetypeexpr),
         entries)
     message_definition = Expr(:(=),
-        Expr(:call, Expr(:., :ROSMessages, QuoteNode(:groupmessage)), Expr(:(::), Expr(:curly, :Type, grouptype(group)))),
+        Expr(:call, groupmessage_function(), Expr(:(::), Expr(:curly, :Type, grouptype(group)))),
         string(def.name))
     return definition, message_definition
 end
 
-# Rename the `groups` of `def` with the `groupoverrides`, each of which renames the first group of its name, and of its type name if given, that no earlier override renamed.
+# Return the properties of the constants of `def` with the overridden `constants` applied, and the overrides defining module constants with their values.
+function constantproperties(s::ImportContext, typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}})
+    # The property of the constant `k` with the name `name`, converted to `type` unless that is `nothing`.
+    function property(k::Constant, name::Symbol = k.name, type = nothing)
+        value = literal(k.value, k.type)
+        basetype = groupbasetype(s.caller, type, k.type)
+        return ConstantProperty(name, isnothing(type) ? value : :($type($value)), k.value, k.line, basetype,
+            isnothing(basetype) ? nothing : something(type, typeexpr(k.type)))
+    end
+    properties = ConstantProperty[property(k) for k in def.constants]
+    moduleconstants = Pair{Override, Any}[]
+    for (k, o) in constants
+        p = property(k, o.juliafield, o.type)
+        if o.target isa Symbol
+            push!(moduleconstants, o => p.value)
+        else
+            isnothing(o.target) || o.target.args[1] === typename ||
+                throw(override_error(o.source, "The qualifier of `$(o.target)` needs to be the imported type `$typename`."))
+            properties[findfirst(c -> c.name === k.name, def.constants)] = p
+        end
+    end
+    names = [p.name for p in properties]
+    allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
+    return properties, moduleconstants
+end
+
+# Rename the `groups` of `def` with the `groupoverrides`, each of which renames the first group of its name, and of its type name if given, that no earlier override renamed, and return the indices of the renamed groups.
 function renamegroups!(groups::AbstractVector{<:ConstantGroup}, def::Definition, groupoverrides::AbstractVector{Override})
     renamed = Set{Int}()
     for o in groupoverrides
@@ -698,7 +766,7 @@ function renamegroups!(groups::AbstractVector{<:ConstantGroup}, def::Definition,
             throw(override_error(o.source, "The constant group `$name` cannot be named `$(o.target)`, as one of its members has that name."))
         groups[i] = ConstantGroup(g.prefix, o.target, g.basetypeexpr, g.bitflags, g.members, g.variants, g.fields, g.explicit)
     end
-    return groups
+    return renamed
 end
 
 """
@@ -729,29 +797,17 @@ ERROR: ArgumentError: none:1: The qualifier of `Other.Alpha` needs to be the imp
 """
 function constantcode(s::ImportContext, typename::Symbol, def::Definition, constants::AbstractVector{<:Tuple{Constant, Override}};
                       groupoverrides::AbstractVector{Override} = Override[])
-    # The property of the constant `k` with the name `name`, converted to `type` unless that is `nothing`.
-    function property(k::Constant, name::Symbol = k.name, type = nothing)
-        value = literal(k.value, k.type)
-        basetype = groupbasetype(s.caller, type, k.type)
-        return ConstantProperty(name, isnothing(type) ? value : :($type($value)), k.value, k.line, basetype,
-            isnothing(basetype) ? nothing : something(type, typeexpr(k.type)))
-    end
-    properties = ConstantProperty[property(k) for k in def.constants]
+    properties, moduleconstants = constantproperties(s, typename, def, constants)
     code = Any[]
-    for (k, o) in constants
-        p = property(k, o.juliafield, o.type)
-        if o.target isa Symbol
-            push!(s.bindings, o.target)
-            push!(code, :(global const $(o.target) = $(p.value)))
-        else
-            isnothing(o.target) || o.target.args[1] === typename ||
-                throw(override_error(o.source, "The qualifier of `$(o.target)` needs to be the imported type `$typename`."))
-            properties[findfirst(c -> c.name === k.name, def.constants)] = p
-        end
+    for (o, value) in moduleconstants
+        o.target in s.bindings && throw(override_error(o.source, "`$(o.target)` is already defined by this import."))
+        isdefined(s.caller, o.target) &&
+            throw(override_error(o.source, "`$(o.target)` already refers to $(getglobal(s.caller, o.target)) in $(s.caller), so the module constant needs another name."))
+        push!(s.bindings, o.target)
+        push!(code, :(global const $(o.target) = $value))
     end
-    names = [p.name for p in properties]
-    allunique(names) || throw(ArgumentError("The constants of $(def.name) would have the duplicate names $(unique(filter(n -> count(==(n), names) > 1, names)))."))
-    groups = renamegroups!(constantgroups(def, properties), def, groupoverrides)
+    groups = constantgroups(def, properties)
+    renamegroups!(groups, def, groupoverrides)
     definitions = Any[]
     grouped = Set{Int}()
     for group in groups

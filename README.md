@@ -48,7 +48,16 @@ A service defines the two types `TypeName_Request` and `TypeName_Response`:
 @importrosmsg example_interfaces/srv/AddTwoInts
 ```
 
-Overrides, type parameters and supertypes are not supported for services, yet.
+Overrides work as for messages, each starting with the part it overrides, `Request.` or `Response.`:
+
+```julia
+@importrosmsg example_interfaces/srv/AddTwoInts begin
+    @override Request.a::Int64 = 1
+    @override Response.sum as total
+end
+```
+
+A constant group that no override renames and whose name the other part also uses, like `MODE` in both parts, is named after its part, `MODE_REQUEST` or `MODE_RESPONSE`. The groups of both parts are defined before both types, so an override of one part can use the groups of the other. Type parameters and supertypes are not supported for services, yet.
 
 ### Constants
 Integer constants of the same type that follow each other in the `.msg` file with increasing values form a group. It becomes an EnumX module named by the members' common underscore-delimited prefix, with the suffixes as enum members, so importing `sensor_msgs/NavSatStatus` defines `STATUS.FIX` in the importing module. Without a common prefix, a group needs a field holding its values and is named after the first such field, with the whole constant names as members, like `LEVEL.OK` in `diagnostic_msgs/DiagnosticStatus`. A field of the constants' type holds their values if the comment directly above them starts with its name or a list of names including it, like `# fix_type codes` or `# pl_pos_valid, pl_vel_valid and pl_time_valid codes`, if it directly precedes or follows them, if the first all-uppercase word of its comment names one of them, or if it is the only field of that type while they are the only constants of that type in a row. A field or a decreasing value between constants starts a new group, while an equal value is an EnumX alias unless both names have different prefixes, the prefix of a group being the common prefix of its constants so far. Constants that do not form a group remain type properties, as do those whose group name would be one of their member names, like `STATE` for `STATE` and `READY` before `uint8 state`. A group name that is already bound in the importing module causes an import error, unless it is the same group from an earlier import of the same ROS type, which is reused, or an override renames the group, see [Override Constants](#override-constants).
@@ -215,7 +224,7 @@ The library and symbol names are literals, so these calls need no `eval`.
 - Only the legacy `.msg` and `.srv` files are supported, not `.idl` files and not actions.
 - As in the reference parser `rosidl_adapter`, a `#` starts a comment and a `=` makes a line
 a constant even inside a string value.
-- Overrides, type parameters and supertypes are not supported for services, yet.
+- Type parameters and supertypes are not supported for services, yet.
 
 ## Related Packages
 No other Julia package generates structs from ROS 2 interface definitions with the C memory layout of `rosidl_runtime_c`, and none supports field overrides. The following packages generate or define message types differently (checked 2026-10):

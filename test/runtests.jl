@@ -62,6 +62,8 @@ definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Labels.msg"), "
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Both.msg"), "uint16 STATUS=7\nuint8 STATUS_A=0\nuint8 STATUS_B=1\nuint8 status\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "srv", "Modes.srv"), "uint8 MODE_A=0\nuint8 MODE_B=1\nuint8 mode\n---\nuint8 MODE_X=0\nuint8 MODE_Y=1\nuint8 mode\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Temps.msg"), "uint8 T_LOW=0\nuint8 T_HIGH=1\nuint8 t\n")
+definefile(joinpath(PREFIX, "share", "rosmessages_test", "srv", "Twice.srv"),
+    "uint8 MODE_A=0\nuint8 MODE_B=1\nuint8 first\nuint8 MODE_C=0\nuint8 MODE_D=1\nuint8 second\n---\nuint8 MODE_X=0\nuint8 MODE_Y=1\nuint8 mode\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "TwoModes.msg"), "uint8 MODE_A=0\nuint8 MODE_B=1\nuint8 first\nuint8 MODE_T=0\nuint8 MODE_U=1\nuint8 second\n")
 definefile(joinpath(PREFIX, "share", "rosmessages_test", "msg", "Mixed.msg"), """
     # A comment line
@@ -158,6 +160,11 @@ end
     # The target tells a module constant (a name) from a renamed property (a qualified name) and from no rename (`nothing`).
     @test [Override(ex).target for ex in (:(@override C), :(@override C as D), :(@override C as Msg.D::T))] == [nothing, :D, :(Msg.D)]
     @test Override(:(@override G.T as H)).grouptype === :T && Override(:(@override G as H)).grouptype === nothing
+    # A service override names its part first, for every form.
+    for (ex, part, rosnames) in ((:(@override Request.a::T), :Request, [:a]), (:(@override Response.(a, b) as c::T), :Response, [:a, :b]),
+                                 (:(@override Request.G.T as H), :Request, [:G]), (:(@override a), nothing, [:a]))
+        @test (Override(ex).part, Override(ex).rosnames) == (part, rosnames)
+    end
     for invalid in (:(@override a b), :(@override (a,) as b), :(@override a as b.c.d), :(@override a as (b, c)), :(@override f(a)), :(@other a), :(a = 1),
                     :(@override G.T as H::X), :(@override G.T as M.H))
         @test_throws ArgumentError Override(invalid)
@@ -300,9 +307,23 @@ end
     @latest
     @test fieldnames(m.Blank) == (:structure_needs_at_least_one_member,) && ismutabletype(m.Blank)
     @test fieldnames(m.Echo_Response) == (:text, :ok) && ismutabletype(m.Echo_Request)
-    @test expansionerror(m, :(@importrosmsg rosmessages_test/srv/Echo as E begin
+    # Importing an existing service again needs no installed definition.
+    withenv("AMENT_PREFIX_PATH" => "") do
+        @test evalimport(m, :(@importrosmsg rosmessages_test/srv/Echo)) === nothing
+    end
+    # A service override starts with the part it overrides, and only a service override does.
+    @test contains(expansionerror(m, :(@importrosmsg rosmessages_test/srv/Echo as E begin
         @override text
-    end)) isa ArgumentError
+    end)).msg, "needs to start with `Request.` or `Response.`")
+    evalimport(m, :(@importrosmsg rosmessages_test/srv/Echo as Renamed begin
+        @override Request.text as query
+        @override Response.ok as success
+    end))
+    @latest
+    @test fieldnames(m.Renamed_Request) == (:query,) && fieldnames(m.Renamed_Response) == (:text, :success)
+    @test contains(expansionerror(m, :(@importrosmsg rosmessages_test/Mixed as Qualified begin
+        @override Request.kind
+    end)).msg, "but rosmessages_test/msg/Mixed is a message")
 
     # Nested types are found by their ROS name, also under another Julia name.
     m = newmodule()
@@ -538,6 +559,16 @@ end
         @override STATUS as FIRST_STATUS
         @override STATUS as SECOND_STATUS
     end)).msg, "already renamed by an earlier override")
+    # Two constants cannot define the same module constant.
+    @test contains(expansionerror(newmodule(), :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS_FIX as FIX
+        @override STATUS_SBAS_FIX as FIX
+    end)).msg, "`FIX` is already defined by this import")
+    taken = newmodule()
+    Core.eval(taken, :(const TAKEN = 1))
+    @test contains(expansionerror(taken, :(@importrosmsg sensor_msgs/NavSatStatus begin
+        @override STATUS_FIX as TAKEN
+    end)).msg, "`TAKEN` already refers to 1")
     named_t = newmodule()
     evalimport(named_t, :(@importrosmsg sensor_msgs/NavSatStatus begin
         @override STATUS as T
@@ -567,8 +598,58 @@ end
     @test fieldtype(both.Both, :status) === both.BOTH_STATUS.T && both.Both.STATUS === 0x0007
     # A group of a nested message is renamed by importing that message first.
     @test contains(expansionerror(both, :(@importrosmsg sensor_msgs/NavSatFix)).msg, "sensor_msgs/msg/NavSatStatus is nested in the imported type")
-    # Services cannot rename a group yet.
-    @test contains(expansionerror(newmodule(), :(@importrosmsg rosmessages_test/srv/Modes)).msg, "not supported for services")
+    # Groups of the same name in both parts of a service get the name of their part, unless an override renames them.
+    modes = newmodule()
+    evalimport(modes, :(@importrosmsg rosmessages_test/srv/Modes))
+    @latest
+    @test fieldtype(modes.Modes_Request, :mode) === modes.MODE_REQUEST.T && fieldtype(modes.Modes_Response, :mode) === modes.MODE_RESPONSE.T
+    taken = newmodule()
+    Core.eval(taken, :(const MODE_REQUEST = 1))
+    @test contains(expansionerror(taken, :(@importrosmsg rosmessages_test/srv/Modes)).msg, "`@override Request.MODE as NEW_NAME`")
+    modes = newmodule()
+    evalimport(modes, :(@importrosmsg rosmessages_test/srv/Modes begin
+        @override Request.MODE as REQUEST_MODE
+    end))
+    @latest
+    @test fieldtype(modes.Modes_Request, :mode) === modes.REQUEST_MODE.T && fieldtype(modes.Modes_Response, :mode) === modes.MODE.T
+    # A rename takes one of two groups of the same name in a part, and the other one still gets the name of its part.
+    twice = newmodule()
+    evalimport(twice, :(@importrosmsg rosmessages_test/srv/Twice begin
+        @override Request.MODE as FIRST_MODE
+    end))
+    @latest
+    @test fieldtype(twice.Twice_Request, :first) === twice.FIRST_MODE.T && fieldtype(twice.Twice_Request, :second) === twice.MODE_REQUEST.T &&
+        fieldtype(twice.Twice_Response, :mode) === twice.MODE_RESPONSE.T
+    # A group explicitly keeping its name leaves the other part's group to be renamed, and either part can use the groups of the other.
+    modes = newmodule()
+    evalimport(modes, :(@importrosmsg rosmessages_test/srv/Modes begin
+        @override Request.MODE as MODE
+        @override Request.mode::MODE_RESPONSE.T
+    end))
+    @latest
+    @test fieldtype(modes.Modes_Request, :mode) === modes.MODE_RESPONSE.T && fieldtype(modes.Modes_Response, :mode) === modes.MODE_RESPONSE.T &&
+        isdefined(modes, :MODE)
+    # The suggested rename selects the group by its type before renaming.
+    taken_t = newmodule()
+    Core.eval(taken_t, :(const T = :taken))
+    @test contains(expansionerror(taken_t, :(@importrosmsg rosmessages_test/Both begin
+        @override STATUS.T as T
+    end)).msg, "`@override STATUS.T as NEW_NAME`")
+    # A failed layout check of one part leaves the groups of both parts usable for a retry.
+    retried = newmodule()
+    @test_throws ArgumentError evalimport(retried, :(@importrosmsg rosmessages_test/srv/Modes as Broken begin
+        @override Request.mode::UInt16
+    end))
+    evalimport(retried, :(@importrosmsg rosmessages_test/srv/Modes as Retried))
+    @latest
+    @test fieldtype(retried.Retried_Response, :mode) === retried.MODE_RESPONSE.T
+    # A reused part defines no groups, so the other part keeps the plain group name.
+    bound = newmodule()
+    Core.eval(bound, :(mutable struct Modes_Request; mode::UInt8; end))
+    ROSMessages.bindtype(bound, bound.Modes_Request, "rosmessages_test", "srv", "Modes_Request")
+    evalimport(bound, :(@importrosmsg rosmessages_test/srv/Modes))
+    @latest
+    @test fieldtype(bound.Modes_Response, :mode) === bound.MODE.T
 
     aliases = newmodule()
     def = parse_definition("uint8 STATE_FIRST=1\nuint8 STATE_ALIAS=1", MsgName("rosmessages_test", "msg", "Aliases"), "aliases.msg", 10)
