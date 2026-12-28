@@ -156,20 +156,22 @@ function parse_value(::Type{A}, s::AbstractString) where A <: Union{SVector, Seq
 end
 parse_value(::Type{<:Nested}, ::AbstractString) = throw(ArgumentError("only fields of primitive types can have a value, see $SPECIFICATION#field-default-value"))
 
-"A field of a ROS message with its parsed default value, which is `nothing` if the definition has none."
+"A field of a ROS message with its parsed default value, which is `nothing` if the definition has none, and its comment: the comment lines directly above it and the comment on its line."
 struct Field
     type::Type
     name::Symbol
     default::Any
     line::Int
+    comment::String
 end
 
-"A constant of a ROS message with its parsed value."
+"A constant of a ROS message with its parsed value and the comment lines directly above it."
 struct Constant
     type::Type
     name::Symbol
     value::Any
     line::Int
+    comment::String
 end
 
 """
@@ -210,25 +212,31 @@ ERROR: ArgumentError: p/msg/Bad:2: `Y_` is no valid field name, see https://desi
 ```
 """
 function parse_definition(text::AbstractString, name::MsgName, file::AbstractString = string(name), firstline::Int = 1)
-    members = map(enumerate(eachline(IOBuffer(text)))) do (i, line)
+    members = Any[]
+    above = String[]
+    for (i, line) in enumerate(eachline(IOBuffer(text)))
         n = firstline + i - 1
-        try
-            return parse_line(line, n, name.package)
+        member = try
+            parse_line(line, n, name.package, above)
         catch e
             e isa ArgumentError || rethrow()
             throw(ArgumentError("$file:$n: $(e.msg)"))
         end
+        push!(members, member)
+        # Comment lines directly above a field or constant belong to it.
+        startswith(strip(line), '#') ? push!(above, lstrip(strip(line), '#')) : empty!(above)
     end
     fields = Field[m for m in members if m isa Field]
     # ROS adds this member to a message without fields, as a C struct needs at least one member.
-    isempty(fields) && push!(fields, Field(UInt8, :structure_needs_at_least_one_member, nothing, 0))
+    isempty(fields) && push!(fields, Field(UInt8, :structure_needs_at_least_one_member, nothing, 0, ""))
     return Definition(name, fields, Constant[m for m in members if m isa Constant], file)
 end
 
-# Return the field or constant defined by `line`, or `nothing` for an empty line or a comment.
-function parse_line(line::AbstractString, n::Int, package::AbstractString)
+# Return the field or constant defined by `line`, or `nothing` for an empty line or a comment. A field or constant gets the comment lines `above` it, and a field also the comment on its line.
+function parse_line(line::AbstractString, n::Int, package::AbstractString, above::AbstractVector{<:AbstractString})
     # The reference parser cuts each line at its first `#`, so a string value cannot contain `#` either.
-    content = strip(first(split(replace(line, '\t' => ' '), '#'; limit = 2)))
+    content, comment... = split(replace(line, '\t' => ' '), '#'; limit = 2)
+    content = strip(content)
     isempty(content) && return nothing
     m = match(r"^(\S+) +(.+)$", content)
     isnothing(m) && throw(ArgumentError("`$content` needs a type and a name, see $SPECIFICATION#syntax"))
@@ -239,11 +247,11 @@ function parse_line(line::AbstractString, n::Int, package::AbstractString)
         name, value = strip.(split(rest, '='; limit = 2))
         checkname(r"^[A-Z]([A-Z0-9_]?[A-Z0-9]+)*$", name, "constant", "#naming-of-constants")
         T <: Union{Real, ROSString, ROSU16String} || throw(ArgumentError("constant `$name` needs a primitive type, see $SPECIFICATION#constants"))
-        return Constant(T, Symbol(name), parse_value(T, value), n)
+        return Constant(T, Symbol(name), parse_value(T, value), n, join(above, '\n'))
     end
     name, default = match(r"^(\S+) *(.*)$", rest)
     checkname(r"^(?!.*__)(?!.*_$)[a-z][a-z0-9_]*$", name, "field", "#naming-of-fields")
-    return Field(T, Symbol(name), isempty(default) ? nothing : parse_value(T, default), n)
+    return Field(T, Symbol(name), isempty(default) ? nothing : parse_value(T, default), n, join([above; comment], '\n'))
 end
 
 """
