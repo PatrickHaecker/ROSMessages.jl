@@ -1338,3 +1338,65 @@ end
         @test ok
     end
 end
+
+# Serialization calls the C libraries of the ROS middleware and of the installed messages.
+@testset "Serialization" begin
+    libraries = ("librcutils", "librmw_implementation", "libstd_msgs__rosidl_typesupport_c", "libsensor_msgs__rosidl_typesupport_c")
+    if any(l -> isnothing(Base.Libc.Libdl.dlopen(l; throw_error = false)), libraries)
+        @test_skip "no installed ROS middleware and messages"
+    else
+        frame = "ab"
+        s = ROSMessages.SerializedMessage()
+        @test isempty(s)
+        GC.@preserve frame ROSMessages.serialize!(s, Header(Time(1, 2), ROSString(frame)))
+        @test s == UInt8[0, 1, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 'a', 'b', 0]
+
+        x = NavSatFix()
+        ROSMessages.init!(x)
+        # The same buffer and message are reused for a longer string.
+        for frame in ("gnss", "a longer frame name")
+            fix = NavSatFix(; latitude = 52.4, longitude = 9.67, altitude = 52.9,
+                position_covariance = SVector{9}(1.0:9.0), position_covariance_type = COVARIANCE_TYPE.DIAGONAL_KNOWN)
+            fix.header = Header(Time(17, 42), ROSString(frame))
+            GC.@preserve frame begin
+                @test ROSMessages.serialize!(s, fix) === s
+                @test ROSMessages.deserialize!(x, s) === x
+                @test x == fix
+            end
+        end
+        bytes = collect(s)
+        # A buffer that held a longer message gives the same bytes as a new one, including the padding.
+        fresh = ROSMessages.SerializedMessage()
+        short, frame = NavSatFix(; altitude = 1.0), "g"
+        short.header = Header(Time(3, 4), ROSString(frame))
+        GC.@preserve frame begin
+            ROSMessages.serialize!(s, short)
+            ROSMessages.serialize!(fresh, short)
+        end
+        @test s == fresh
+        ROSMessages.fini!(fresh)
+        ROSMessages.deserialize!(x, bytes)
+        @test @allocated(ROSMessages.deserialize!(x, bytes)) == 0
+        @test @allocated(ROSMessages.serialize!(s, x)) == 0
+
+        @test_throws ErrorException ROSMessages.deserialize!(x, bytes[1:20])
+        @test_throws ArgumentError ROSMessages.deserialize!(x.header, bytes)
+        @test unsafe_string(ROSMessages.deserialize!(x, bytes).header.frame_id) == "a longer frame name"
+
+        # rosidl installs the type hashes of a message with its description since Iron.
+        files = filter(isfile, [joinpath(p, "share", "sensor_msgs", "msg", "NavSatFix.json") for p in INSTALLED_PREFIXES])
+        if isempty(files)
+            @test isnothing(ROSMessages.typehash(NavSatFix))
+        else
+            description = read(first(files), String)
+            expected = match(r"\"type_name\": \"sensor_msgs/msg/NavSatFix\",\s*\"hash_string\": \"(RIHS\w+)\"", description)[1]
+            @test ROSMessages.typehash(NavSatFix) == expected
+        end
+
+        ROSMessages.fini!(x)
+        ROSMessages.fini!(s)
+        @test isempty(s) && s.capacity == 0
+        ROSMessages.fini!(s)
+        @test isempty(s)
+    end
+end

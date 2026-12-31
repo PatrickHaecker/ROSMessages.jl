@@ -5,7 +5,7 @@
 **ROSMessages.jl** defines Julia structs from ROS 2 `.msg` and `.srv` files. The structs have the memory layout of the C structs of `rosidl_runtime_c`, so C libraries like `rcl` read and write them in place, without copying. [RCLC.jl](../RCLC/README.md) uses these types and reexports the macros and types documented here.
 
 ## Prerequisites
-The ROS 2 installation or workspace providing a message needs to be sourced, so that its `.msg` or `.srv` file is found in `share/<package>/msg` or `share/<package>/srv` of a prefix in `AMENT_PREFIX_PATH`. Calling the C functions of a type (see [C Functions](#c-functions)) additionally needs its C libraries.
+The ROS 2 installation or workspace providing a message needs to be sourced, so that its `.msg` or `.srv` file is found in `share/<package>/msg` or `share/<package>/srv` of a prefix in `AMENT_PREFIX_PATH`. Calling the C functions of a type (see [C Functions](#c-functions)) additionally needs its C libraries, and serializing it needs the libraries of the ROS middleware, too.
 
 ## Usage
 ```julia
@@ -217,6 +217,8 @@ The macro does not execute the generated file: it returns the type definitions, 
 - `ROSMessages.typesupport(T)` returns the type support handle that `rcl` needs to create publishers and subscriptions.
 - `ROSMessages.service_typesupport(T_Request)` returns the type support handle of the service.
 - `ROSMessages.init!(x)` and `ROSMessages.fini!(x)` initialize and free a mutable message with the C `init` and `fini` functions of its type.
+- `ROSMessages.serialize!(s, x)` writes the message `x` in CDR into the buffer `s = ROSMessages.SerializedMessage()`, as the ROS middleware sends it and rosbag2 stores it. `ROSMessages.deserialize!(x, bytes)` overwrites the mutable message `x`, initialized with `init!`, with the message in `bytes`. Both call `rmw_serialize` and `rmw_deserialize` with the type support of the message. C allocates the memory of the buffer and of the deserialized strings and sequences, which `ROSMessages.fini!` frees.
+- `ROSMessages.typehash(T)` returns the hash of the type description of `T`, e.g. `"RIHS01_…"`, which rosbag2 stores with each topic since Jazzy, or `nothing` before Iron.
 
 The library and symbol names are literals, so these calls need no `eval`.
 
