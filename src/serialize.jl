@@ -117,3 +117,37 @@ function deserialize!(x::T, data::Ptr{UInt8}, size::Integer) where T
     return x
 end
 deserialize!(x, bytes::Union{DenseVector{UInt8}, SerializedMessage}) = GC.@preserve bytes deserialize!(x, pointer(bytes), length(bytes))
+
+# The C struct `rosidl_type_hash_t`.
+struct TypeHash
+    version::UInt8
+    value::NTuple{32, UInt8}
+end
+
+"""
+    typehash(T::Type)::Union{Nothing, String}
+
+Return the hash of the type description of the message type `T` as ROS writes it, or `nothing` if the installed ROS has no type hashes.
+
+ROS computes type hashes since Iron. rosbag2 stores them with each topic since Jazzy, and a recording whose types changed
+has other hashes than the installed types.
+
+```jldoctest
+julia> @importrosmsg std_msgs/Header
+
+julia> ROSMessages.typehash(Header)
+"RIHS01_f49fb3ae2cf070f793645ff749683ac6b06203e41c891e17701b1cb597ce6a01"
+```
+"""
+function typehash(T::Type)
+    library = Libc.Libdl.dlopen("librosidl_runtime_c"; throw_error = false)
+    isnothing(library) && return nothing
+    # Before Iron, the type support has no `get_type_hash_func`, and its runtime library no hash functions.
+    isnothing(Libc.Libdl.dlsym(library, :rosidl_stringify_type_hash; throw_error = false)) && return nothing
+    support = typesupport(T)
+    gethash = unsafe_load(Ptr{Ptr{Cvoid}}(support), 4)
+    gethash == C_NULL && return nothing
+    hash = unsafe_load(ccall(gethash, Ptr{TypeHash}, (Ptr{Cvoid},), support))
+    hash.version == 0 && return nothing
+    return string("RIHS", string(hash.version; base = 16, pad = 2), '_', bytes2hex(collect(hash.value)))
+end

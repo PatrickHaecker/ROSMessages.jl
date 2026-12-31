@@ -1373,6 +1373,16 @@ end
         @test_throws ArgumentError ROSMessages.deserialize!(x.header, bytes)
         @test unsafe_string(ROSMessages.deserialize!(x, bytes).header.frame_id) == "a longer frame name"
 
+        # rosidl installs the type hashes of a message with its description since Iron.
+        files = filter(isfile, [joinpath(p, "share", "sensor_msgs", "msg", "NavSatFix.json") for p in INSTALLED_PREFIXES])
+        if isempty(files)
+            @test isnothing(ROSMessages.typehash(NavSatFix))
+        else
+            description = read(first(files), String)
+            expected = match(r"\"type_name\": \"sensor_msgs/msg/NavSatFix\",\s*\"hash_string\": \"(RIHS\w+)\"", description)[1]
+            @test ROSMessages.typehash(NavSatFix) == expected
+        end
+
         ROSMessages.fini!(x)
         ROSMessages.fini!(s)
         @test isempty(s) && s.capacity == 0

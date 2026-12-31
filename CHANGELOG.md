@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `ROSMessages.serialize!` and `ROSMessages.deserialize!` convert messages to and from the CDR bytes of the ROS middleware, e.g. the payloads of rosbag2 recordings.
+- `ROSMessages.typehash` returns the hash of the type description of a message type, which rosbag2 stores with each topic since Jazzy.
 
 ## 0.2.0 (2026-12-21)
 
