@@ -21,7 +21,7 @@ struct ErrorString
     str::NTuple{1024, UInt8}
 end
 
-function rmw_error(f::String, T::Type, ret::Int32)
+function rmw_error(f::String, ::Type{T}, ret::Int32) where T
     e = @ccall "librcutils".rcutils_get_error_string()::ErrorString
     @ccall "librcutils".rcutils_reset_error()::Cvoid
     message = String(collect(Iterators.takewhile(!iszero, e.str)))
@@ -139,7 +139,7 @@ julia> ROSMessages.typehash(Header)
 "RIHS01_f49fb3ae2cf070f793645ff749683ac6b06203e41c891e17701b1cb597ce6a01"
 ```
 """
-function typehash(T::Type)
+function typehash(::Type{T}) where T
     library = Libc.Libdl.dlopen("librosidl_runtime_c"; throw_error = false)
     isnothing(library) && return nothing
     # Before Iron, the type support has no `get_type_hash_func`, and its runtime library no hash functions.
