@@ -64,8 +64,9 @@ end
 
 Replace the content of the buffer `s` with the message `x` in CDR, as the ROS middleware sends it and rosbag2 stores it.
 
-The bytes start with the 4-byte CDR encapsulation header. `x` is only read, so it may be immutable, and its strings
-and sequences may point to memory that Julia owns, as long as that memory is preserved.
+The bytes start with the 4-byte CDR encapsulation header. The alignment padding between the fields is zero, so equal
+messages give equal bytes. `x` is only read, so it may be immutable, and its strings and sequences may point to memory
+that Julia owns, as long as that memory is preserved.
 
 ```julia
 julia> @importrosmsg mutable std_msgs/String as Str
@@ -79,9 +80,21 @@ julia> ROSMessages.fini!(s)
 ```
 """
 function serialize!(s::SerializedMessage, x::T) where T
+    # The middleware skips the padding without writing it, so the buffer is zeroed before. If the buffer grew, its new
+    # memory is not zeroed, so the message is serialized again into the zeroed larger buffer.
+    capacity = s.capacity
+    zero!(s)
+    rmw_serialize!(s, x)
+    s.capacity == capacity || (zero!(s); rmw_serialize!(s, x))
+    return s
+end
+
+zero!(s::SerializedMessage) = (s.data == C_NULL || Libc.memset(s.data, 0, s.capacity); nothing)
+
+function rmw_serialize!(s::SerializedMessage, x::T) where T
     ret = @ccall "librmw_implementation".rmw_serialize(x::Ref{T}, typesupport(T)::Ptr{Cvoid}, s::Ref{SerializedMessage})::Int32
     ret == 0 || throw(rmw_error("rmw_serialize", T, ret))
-    return s
+    return nothing
 end
 
 """

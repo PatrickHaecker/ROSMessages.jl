@@ -1365,6 +1365,16 @@ end
             end
         end
         bytes = collect(s)
+        # A buffer that held a longer message gives the same bytes as a new one, including the padding.
+        fresh = ROSMessages.SerializedMessage()
+        short, frame = NavSatFix(; altitude = 1.0), "g"
+        short.header = Header(Time(3, 4), ROSString(frame))
+        GC.@preserve frame begin
+            ROSMessages.serialize!(s, short)
+            ROSMessages.serialize!(fresh, short)
+        end
+        @test s == fresh
+        ROSMessages.fini!(fresh)
         ROSMessages.deserialize!(x, bytes)
         @test @allocated(ROSMessages.deserialize!(x, bytes)) == 0
         @test @allocated(ROSMessages.serialize!(s, x)) == 0
