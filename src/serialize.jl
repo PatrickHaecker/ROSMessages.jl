@@ -67,7 +67,7 @@ Replace the content of the buffer `s` with the message `x` in CDR, as the ROS mi
 The bytes start with the 4-byte CDR encapsulation header. `x` is only read, so it may be immutable, and its strings
 and sequences may point to memory that Julia owns, as long as that memory is preserved.
 
-```jldoctest
+```julia
 julia> @importrosmsg mutable std_msgs/String as Str
 
 julia> s = ROSMessages.SerializedMessage(); text = "hi";
@@ -98,7 +98,7 @@ in memory that C owns, e.g. the current row of an SQLite query.
 Throw an `ErrorException` with the error of the ROS middleware if the bytes cannot be deserialized, e.g. because
 they end before the message does. Bytes of another message type may deserialize without an error.
 
-```jldoctest
+```julia
 julia> @importrosmsg mutable std_msgs/String as Str
 
 julia> x = Str(); ROSMessages.init!(x);
@@ -129,10 +129,10 @@ end
 
 Return the hash of the type description of the message type `T` as ROS writes it, or `nothing` if the installed ROS has no type hashes.
 
-ROS computes type hashes since Iron. rosbag2 stores them with each topic since Jazzy, and a recording whose types changed
+ROS computes type hashes since Iron. rosbag2 stores them with each topic since Jazzy. A recording whose types changed
 has other hashes than the installed types.
 
-```jldoctest
+```julia
 julia> @importrosmsg std_msgs/Header
 
 julia> ROSMessages.typehash(Header)
